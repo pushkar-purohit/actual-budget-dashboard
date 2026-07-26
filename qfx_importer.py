@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pushkar Purohit — AGPL-3.0
 """
-QFX Importer for Actual Budget — v1.2.4 (content-based routing)
+QFX Importer for Actual Budget — v1.3.0 (content-based routing)
 ============================================================
 Drop QFX/OFX files (ANY filename) into the inbox. The importer reads the
 <ACCTID> inside each statement block, routes transactions to the mapped
@@ -66,6 +66,10 @@ PROCESSED_RETENTION_DAYS = 30
 # They have no financial effect but clutter registers and the uncategorised
 # count. Skipped rows are logged, so nothing disappears silently.
 SKIP_ZERO_AMOUNT = True
+
+# Optional web-upload pickup. Files PUT here by the dashboard's Import button
+# are moved into INBOX_DIR at the start of each run. Set to None to disable.
+UPLOAD_DIR = Path("/home/youruser/finance-dashboard/upload")
 
 # ── Account map: bank account-number SUFFIX → exact AB account name ───────────
 # EXAMPLE ONLY — replace with your own. Run `--inspect` on a downloaded QFX
@@ -322,6 +326,27 @@ def move(src: Path, dest_dir: Path) -> None:
     log.info(f"Moved → {dest}")
 
 
+def collect_uploads() -> int:
+    """Move web-uploaded statements into the inbox. Ignores nginx temp files."""
+    if not UPLOAD_DIR or not UPLOAD_DIR.exists():
+        return 0
+    moved = 0
+    for f in sorted(UPLOAD_DIR.iterdir()):
+        if not f.is_file() or f.name.startswith("."):
+            continue
+        if f.suffix.lower() not in (".qfx", ".ofx"):
+            log.warning(f"Upload dir: ignoring unsupported file '{f.name}'")
+            continue
+        try:
+            move(f, INBOX_DIR)
+            moved += 1
+        except OSError as e:
+            log.error(f"Could not move uploaded '{f.name}': {e}")
+    if moved:
+        log.info(f"Collected {moved} web-uploaded file(s) into the inbox")
+    return moved
+
+
 def cleanup_processed() -> None:
     if not PROCESSED_DIR.exists():
         return
@@ -537,6 +562,7 @@ def main() -> None:
         sys.exit(1)
 
     cleanup_processed()
+    collect_uploads()
 
     files = sorted(list(INBOX_DIR.glob("*.[qQ][fF][xX]")) + list(INBOX_DIR.glob("*.[oO][fF][xX]")))
     if not files:
