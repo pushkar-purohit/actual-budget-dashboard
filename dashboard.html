@@ -629,6 +629,10 @@ async function loadBalances(){
   for(const a of allAccounts) acctNameToId[a.name]=a.id; // build for ALL accounts, closed or not
   liveAccounts = allAccounts.map(a=>({id:a.id,name:a.name,offbudget:!!(a.offbudget||a.off_budget),closed:!!a.closed}));
   loadTierState(); applyTierConfig();
+  // Server-stored tiers win over this browser's copy once they arrive
+  syncTiersFromServer().then(changed=>{
+    if(changed){ loadTierState(); applyTierConfig(); renderActiveTab(); }
+  });
   const all=allAccounts.filter(a=>!a.closed);
   bal={};
   let i=0;
@@ -1420,6 +1424,7 @@ function setTierHist(id,c){ tierState.assignments[id].historyOnly=c; }
 function saveTiers(){
   if(!lsSet(TIER_LS_KEY,JSON.stringify(tierState)))
     alert('Could not persist to localStorage (private browsing?). Settings apply for this session only — use Export to keep them.');
+  pushTiersToServer();
   applyTierConfig(); renderActiveTab();
   const ov=$('tierOverlay'); if(ov) ov.classList.remove('open');
 }
@@ -1469,6 +1474,43 @@ async function uploadQfx(input){
   if(failed.length) msg=(msg?msg+' · ':'')+`✗ ${failed.join('; ')}`;
   st.textContent=msg;
   if(ok.length&&!failed.length) setTimeout(()=>{ st.textContent=''; }, 20000);
+}
+
+/* tier-sync */
+// Tier assignments live on the server at /config/tiers.json (written by nginx
+// WebDAV PUT), with localStorage kept as an offline cache. This is what makes
+// the configuration shared across devices and durable across cookie clears.
+const TIER_CFG_URL = '/config/tiers.json';
+
+async function syncTiersFromServer(){
+  try{
+    const r = await fetch(TIER_CFG_URL, {cache:'no-store'});
+    if(!r.ok) return false;                 // 404 = nothing saved yet
+    const s = await r.json();
+    if(!s || !s.assignments || !s.labels) return false;
+    const local = lsGet(TIER_LS_KEY);
+    const incoming = JSON.stringify(s);
+    if(local === incoming) return false;     // already identical, skip re-render
+    lsSet(TIER_LS_KEY, incoming);
+    tierState = null;                        // force reload from the new copy
+    return true;
+  }catch(e){ return false; }                 // offline: keep using local copy
+}
+
+async function pushTiersToServer(){
+  try{
+    const r = await fetch(TIER_CFG_URL, {
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(tierState, null, 2)
+    });
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return true;
+  }catch(e){
+    alert('Tiers saved in this browser, but NOT on the server ('+e.message+
+          '). Other devices will not see this change.');
+    return false;
+  }
 }
 
 async function loadAll(){
