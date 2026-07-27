@@ -671,7 +671,13 @@ function isOffBudgetTransfer(t){
 
 const incomeCatSet = ()=> new Set(C.INCOME_CATEGORY_IDS);
 function isIncome(t){
-  if(t.transfer_id) return t.amount > 0;
+  /* transfer-income-fix */
+  // Transfers are never income. Money coming back from an off-budget account
+  // (a TFSA withdrawal, a HELOC draw) is not earnings -- classifying it by
+  // amount sign inflated income by the size of every inbound transfer.
+  // Inbound transfers keep a negative expense amount, so they net against the
+  // category they were originally contributed under.
+  if(t.transfer_id) return false;
   return incomeCatSet().has(t.category);
 }
 
@@ -881,7 +887,8 @@ function renderCategories(relevant){
       label = t.category;
     } else if(t.transfer_id){
       const paired=txnById[t.transfer_id];
-      label = paired ? `↗ ${offBudgetAccountName(paired.account)}` : '↗ Transfer (off-budget)';
+      const dir = t.amount > 0 ? '↙' : '↗';   // inbound vs outbound
+      label = paired ? `${dir} ${offBudgetAccountName(paired.account)}` : `${dir} Transfer (off-budget)`;
     } else {
       label = t.category||'__uncategorized__';
     }
@@ -1034,13 +1041,18 @@ function renderIncomeExpenseTable(){
       const gid = (isExpense?'exp_':'inc_')+groupName.replace(/[^a-zA-Z0-9]/g,'_');
       const expanded = expandedGroups.has(gid);
       const groupTotal = group.total.reduce((s,v)=>s+v,0);
-      const sign = isExpense ? '-' : '';
+      /* signed-expense-fmt */
+      // Expenses are stored as positive magnitudes, so they are negated for
+      // display and fmt() supplies the sign. Prepending '-' instead produced
+      // "--$17" whenever a category had a NET INFLOW (a withdrawal exceeding
+      // contributions), which is now possible for any transfer-backed category.
+      const sgn = isExpense ? (v => -v) : (v => v);
       const arrow = expanded ? '▾' : '▸';
 
       out += `<tr class="section-row" style="cursor:pointer" onclick="toggleGroup('${gid}')">
         <td>${arrow} ${groupName}</td>
-        ${group.total.map((v,i)=>{totals[i]+=v; return `<td>${sign}${cellFmt(v,group.total)}</td>`;}).join('')}
-        <td>${sign}${fmt(groupTotal)}</td><td>${sign}${fmt(groupTotal/months.length)}</td></tr>`;
+        ${group.total.map((v,i)=>{totals[i]+=v; return `<td>${cellFmt(sgn(v),group.total.map(sgn))}</td>`;}).join('')}
+        <td>${fmt(sgn(groupTotal))}</td><td>${fmt(sgn(groupTotal/months.length))}</td></tr>`;
 
       if(expanded){
         const catRows = Object.entries(group.categories).sort((a,b)=>{
@@ -1050,7 +1062,7 @@ function renderIncomeExpenseTable(){
         for(const [catName,vals] of catRows){
           const catTotal = vals.reduce((s,v)=>s+v,0);
           if(Math.abs(catTotal)<0.01) continue;
-          out += `<tr style="font-size:11px"><td style="padding-left:24px;color:var(--text2)">${catName}</td>${vals.map(v=>`<td>${sign}${cellFmt(v,vals)}</td>`).join('')}<td>${sign}${fmt(catTotal)}</td><td>${sign}${fmt(catTotal/months.length)}</td></tr>`;
+          out += `<tr style="font-size:11px"><td style="padding-left:24px;color:var(--text2)">${catName}</td>${vals.map(v=>`<td>${cellFmt(sgn(v),vals.map(sgn))}</td>`).join('')}<td>${fmt(sgn(catTotal))}</td><td>${fmt(sgn(catTotal/months.length))}</td></tr>`;
         }
       }
     }
@@ -1067,7 +1079,7 @@ function renderIncomeExpenseTable(){
   html += '<tr class="section-row" style="background:rgba(226,75,74,0.08)"><td colspan="'+(months.length+3)+'" style="font-weight:700;color:#E24B4A;padding-top:14px">Expense</td></tr>';
   html += expResult.html;
   const expGrandTotal = expResult.totals.reduce((s,v)=>s+v,0);
-  html += `<tr class="total-row"><td>Total Expenses</td>${expResult.totals.map(v=>`<td>-${fmt(v)}</td>`).join('')}<td>-${fmt(expGrandTotal)}</td><td>-${fmt(expGrandTotal/months.length)}</td></tr>`;
+  html += `<tr class="total-row"><td>Total Expenses</td>${expResult.totals.map(v=>`<td>${fmt(-v)}</td>`).join('')}<td>${fmt(-expGrandTotal)}</td><td>${fmt(-expGrandTotal/months.length)}</td></tr>`;
 
   // Net row — highlight any month where net is negative
   const netByMonth = incResult.totals.map((v,i)=>v-expResult.totals[i]);
