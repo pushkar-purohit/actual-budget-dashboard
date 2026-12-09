@@ -419,7 +419,7 @@ let catGroupMap={}; // category id -> group name (for spending trends stacking)
 let selectedAccountIds=null;
 let activeTab='overview';
 
-const APP_VERSION='1.1.0';
+const APP_VERSION='1.3.4';
 const isDark=()=>document.documentElement.dataset.theme==='dark';
 function initTheme(){
   let t=null; try{ t=localStorage.getItem('abdash_theme'); }catch(e){}
@@ -696,6 +696,14 @@ function getRelevantTxns(start,end){
 
 function acctSelected(name){ return !selectedAccountIds || selectedAccountIds.includes(acctNameToId[name]); }
 const tierSel = arr => (arr||[]).filter(acctSelected);
+/* multi-mortgage */
+// Home value and mortgage can each span SEVERAL accounts. Switching lenders
+// leaves the old mortgage (paid off) alongside the new one, and both must be
+// counted or the closed account's debt silently vanishes from history.
+// Falls back to the single-value CONFIG fields when the tier panel hasn't set
+// the arrays yet.
+const homeAccts     = ()=> (C.HOME_ACCOUNTS     && C.HOME_ACCOUNTS.length)     ? C.HOME_ACCOUNTS     : (C.HOME_ACCOUNT     ? [C.HOME_ACCOUNT]     : []);
+const mortgageAccts = ()=> (C.MORTGAGE_ACCOUNTS && C.MORTGAGE_ACCOUNTS.length) ? C.MORTGAGE_ACCOUNTS : (C.MORTGAGE_ACCOUNT ? [C.MORTGAGE_ACCOUNT] : []);
 
 function renderNetWorth(){
   const cash  =tierSel(C.CASH_ACCOUNTS).reduce((s,n)=>s+(bal[n]||0),0);
@@ -704,8 +712,8 @@ function renderNetWorth(){
   const pRet  =tierSel(C.PERSON1_RET).reduce((s,n)=>s+(bal[n]||0),0);
   const sRet  =tierSel(C.PERSON2_RET).reduce((s,n)=>s+(bal[n]||0),0);
   const ret   =pRet+sRet;
-  const home  =acctSelected(C.HOME_ACCOUNT)?(bal[C.HOME_ACCOUNT]||0):0;
-  const mtg   =acctSelected(C.MORTGAGE_ACCOUNT)?(bal[C.MORTGAGE_ACCOUNT]||0):0;
+  const home  =tierSel(homeAccts()).reduce((s,n)=>s+(bal[n]||0),0);
+  const mtg   =tierSel(mortgageAccts()).reduce((s,n)=>s+(bal[n]||0),0);
   const equity=home+mtg;
 
   dc('nw');
@@ -1021,7 +1029,7 @@ function renderIncomeExpenseTable(){
     if(nonzero.length<2) return false;
     const avg = nonzero.reduce((s,v)=>s+v,0)/nonzero.length;
     if(avg===0) return false;
-    return Math.abs(monthVal-avg) > avg*0.75 && Math.abs(monthVal)>0.01; // 75%+ deviation from that row's own average
+    return Math.abs(monthVal-avg) > Math.abs(avg)*0.75 && Math.abs(monthVal)>0.01; // 75%+ deviation from that row's own average (magnitude, so it works for negated expense rows too)
   }
 
   const cellFmt = (v,vals) => {
@@ -1113,8 +1121,9 @@ function renderNetWorthHistory(){
   // dictionaries, which can drift out of sync with AB's actual account names.
   const nameToId = acctNameToId;
 
-  const homeValue = acctSelected(C.HOME_ACCOUNT)?(bal[C.HOME_ACCOUNT]||0):0;
-  const mortgageId = acctSelected(C.MORTGAGE_ACCOUNT)?nameToId[C.MORTGAGE_ACCOUNT]:null; // resolved from live account list
+  const homeNames     = tierSel(homeAccts());
+  const mortgageNames = tierSel(mortgageAccts());
+  const homeValue = homeNames.reduce((s,n)=>s+(bal[n]||0),0);
 
   // Forward accumulation: sum every transaction from the very first one up through
   // each month-end. This naturally absorbs one-time structural events (mortgage
@@ -1159,31 +1168,35 @@ function renderNetWorthHistory(){
   // Anchored to the live balance: offset = today's balance minus the sum of ALL its
   // transactions. If an opening-balance txn exists the offset is zero; if not, the
   // level is still right and only pre-history months degrade to a flat value.
-  const homeId = acctSelected(C.HOME_ACCOUNT)?nameToId[C.HOME_ACCOUNT]:null;
-  const homeTxns = homeId ? allTxns.filter(t=>t.account===homeId && !t.is_parent)
-    .sort((a,b)=>a.date.localeCompare(b.date)) : [];
-  const homeOffset = homeValue - homeTxns.reduce((sum,t)=>sum+t.amount/100, 0);
   const homeSeries = {};
-  { let running=0, ti=0;
+  for(const m of months) homeSeries[m.end]=0;
+  for(const name of homeNames){
+    const id = nameToId[name];
+    if(!id){ console.warn('No account id for home account', name); continue; }
+    const txns = allTxns.filter(t=>t.account===id && !t.is_parent)
+      .sort((a,b)=>a.date.localeCompare(b.date));
+    const offset = (bal[name]||0) - txns.reduce((sum,t)=>sum+t.amount/100, 0);
+    let running=0, ti=0;
     for(const m of months){
-      while(ti<homeTxns.length && homeTxns[ti].date<=m.end){
-        running+=homeTxns[ti].amount/100;
-        ti++;
-      }
-      homeSeries[m.end]=running+homeOffset;
+      while(ti<txns.length && txns[ti].date<=m.end){ running+=txns[ti].amount/100; ti++; }
+      homeSeries[m.end]+=running+offset;
     }
   }
 
-  const mortgageTxns = allTxns.filter(t=>t.account===mortgageId && !t.is_parent)
-    .sort((a,b)=>a.date.localeCompare(b.date));
+  // Summed across every mortgage account. Each contributes only from the dates
+  // its own transactions occur, so a lender switch shows the old mortgage
+  // running down to zero and the new one appearing, with no gap or double count.
   const mortgageSeries = {};
-  { let running=0, ti=0;
+  for(const m of months) mortgageSeries[m.end]=0;
+  for(const name of mortgageNames){
+    const id = nameToId[name];
+    if(!id){ console.warn('No account id for mortgage account', name); continue; }
+    const txns = allTxns.filter(t=>t.account===id && !t.is_parent)
+      .sort((a,b)=>a.date.localeCompare(b.date));
+    let running=0, ti=0;
     for(const m of months){
-      while(ti<mortgageTxns.length && mortgageTxns[ti].date<=m.end){
-        running+=mortgageTxns[ti].amount/100;
-        ti++;
-      }
-      mortgageSeries[m.end]=running;
+      while(ti<txns.length && txns[ti].date<=m.end){ running+=txns[ti].amount/100; ti++; }
+      mortgageSeries[m.end]+=running;
     }
   }
 
@@ -1370,7 +1383,8 @@ function applyTierConfig(){
   C.CASH_ACCOUNTS_HISTORY=names('t1',true); C.MARGIN_ACCOUNTS_HISTORY=names('t2',true); C.TFSA_ACCOUNTS_HISTORY=names('t3',true);
   C.PERSON1_RET=retNames(1,false);        C.PERSON2_RET=retNames(2,false);
   C.PERSON1_RET_HISTORY=retNames(1,true); C.PERSON2_RET_HISTORY=retNames(2,true);
-  C.HOME_ACCOUNT=names('home',true)[0]||'';    C.MORTGAGE_ACCOUNT=names('mortgage',true)[0]||'';
+  C.HOME_ACCOUNTS=names('home',true); C.MORTGAGE_ACCOUNTS=names('mortgage',true);
+  C.HOME_ACCOUNT=C.HOME_ACCOUNTS[0]||'';    C.MORTGAGE_ACCOUNT=C.MORTGAGE_ACCOUNTS[0]||'';
   C.TIER_LABELS={...tierState.labels};
   C.PERSON1_LABEL=tierState.personLabels.p1; C.PERSON2_LABEL=tierState.personLabels.p2;
   const TL=C.TIER_LABELS;
