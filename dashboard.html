@@ -419,7 +419,7 @@ let catGroupMap={}; // category id -> group name (for spending trends stacking)
 let selectedAccountIds=null;
 let activeTab='overview';
 
-const APP_VERSION='1.3.4';
+const APP_VERSION='1.3.5';
 const isDark=()=>document.documentElement.dataset.theme==='dark';
 function initTheme(){
   let t=null; try{ t=localStorage.getItem('abdash_theme'); }catch(e){}
@@ -1121,8 +1121,8 @@ function renderNetWorthHistory(){
   // dictionaries, which can drift out of sync with AB's actual account names.
   const nameToId = acctNameToId;
 
-  const homeNames     = tierSel(homeAccts());
-  const mortgageNames = tierSel(mortgageAccts());
+  const homeNames     = tierSel((C.HOME_ACCOUNTS_HISTORY     && C.HOME_ACCOUNTS_HISTORY.length)     ? C.HOME_ACCOUNTS_HISTORY     : homeAccts());
+  const mortgageNames = tierSel((C.MORTGAGE_ACCOUNTS_HISTORY && C.MORTGAGE_ACCOUNTS_HISTORY.length) ? C.MORTGAGE_ACCOUNTS_HISTORY : mortgageAccts());
   const homeValue = homeNames.reduce((s,n)=>s+(bal[n]||0),0);
 
   // Forward accumulation: sum every transaction from the very first one up through
@@ -1383,8 +1383,11 @@ function applyTierConfig(){
   C.CASH_ACCOUNTS_HISTORY=names('t1',true); C.MARGIN_ACCOUNTS_HISTORY=names('t2',true); C.TFSA_ACCOUNTS_HISTORY=names('t3',true);
   C.PERSON1_RET=retNames(1,false);        C.PERSON2_RET=retNames(2,false);
   C.PERSON1_RET_HISTORY=retNames(1,true); C.PERSON2_RET_HISTORY=retNames(2,true);
-  C.HOME_ACCOUNTS=names('home',true); C.MORTGAGE_ACCOUNTS=names('mortgage',true);
-  C.HOME_ACCOUNT=C.HOME_ACCOUNTS[0]||'';    C.MORTGAGE_ACCOUNT=C.MORTGAGE_ACCOUNTS[0]||'';
+  // Current-balance views exclude history-only accounts (a closed mortgage must
+  // not keep contributing to today's net worth); history views include them.
+  C.HOME_ACCOUNTS=names('home',false);          C.MORTGAGE_ACCOUNTS=names('mortgage',false);
+  C.HOME_ACCOUNTS_HISTORY=names('home',true);   C.MORTGAGE_ACCOUNTS_HISTORY=names('mortgage',true);
+  C.HOME_ACCOUNT=C.HOME_ACCOUNTS[0]||'';        C.MORTGAGE_ACCOUNT=C.MORTGAGE_ACCOUNTS[0]||'';
   C.TIER_LABELS={...tierState.labels};
   C.PERSON1_LABEL=tierState.personLabels.p1; C.PERSON2_LABEL=tierState.personLabels.p2;
   const TL=C.TIER_LABELS;
@@ -1408,7 +1411,8 @@ function openTierModal(){
     return a.name.localeCompare(b.name);
   }).map(a=>{
     const v=tierState.assignments[a.id]; const isRet=v.role==='ret';
-    const canHist=['t1','t2','t3','ret'].includes(v.role);
+    /* mortgage-history-only */
+    const canHist=['t1','t2','t3','ret','mortgage','home'].includes(v.role);
     return `<tr class="${v.role==='unassigned'?'tier-row-unassigned':''}">
       <td>${a.name}${a.offbudget?'<span class="tier-badge">off-budget</span>':''}${a.closed?'<span class="tier-badge">closed</span>':''}</td>
       <td><select onchange="setTierRole('${a.id}',this.value)">${roleOpts(v.role)}</select></td>
