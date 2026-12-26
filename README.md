@@ -2,7 +2,7 @@
 
 A two-part toolkit for [Actual Budget](https://actualbudget.org/) self-hosters:
 
-1. **`dashboard.html`** — a single-file, client-side household finance dashboard with tabs for Overview, Income vs Expense, Net Worth history, and Spending Trends. No backend needed beyond [`actual-http-api`](https://github.com/jhonderson/actual-http-api).
+1. **`dashboard.html`** — a single-file, client-side household finance dashboard with tabs for where you stand, spending, regular bills, income v expense, net worth and investment growth. No backend needed beyond [`actual-http-api`](https://github.com/jhonderson/actual-http-api).
 2. **`qfx_importer.py`** — a watcher script that auto-imports QFX/OFX files dropped into a folder, using each transaction's bank-assigned FITID for reliable deduplication.
 
 Built for a Raspberry Pi running Actual Budget in Docker, but works on any Linux host running Actual Budget self-hosted.
@@ -18,10 +18,10 @@ Actual Budget's built-in reports are solid but limited for households juggling m
 - **On-budget to off-budget transfers (mortgage payments, TFSA/RRSP contributions) counted as real expenses**, grouped under their actual category (Bills, Savings, etc.) rather than hidden in a generic transfer bucket
 - **An Income vs Expense table** with collapsible category groups, deviation highlighting, and negative-net-month highlighting — closer to YNAB's reporting style
 - **A custom date range picker** and account filter, so any tab can be sliced by period or by specific accounts
-- **Upload statements from any device** -- an "Import QFX" button on the dashboard PUTs files straight to the server over the same TLS/VPN connection, so no SFTP client or file-manager step is needed. Works from phones. Uploaded files are collected into the importer inbox on the next run; nginx accepts only `.qfx`/`.ofx` and refuses to serve them back over HTTP
+- **Upload statements from any device** -- an "Upload QFX" button on the dashboard PUTs files straight to the server over the same TLS/VPN connection, so no SFTP client or file-manager step is needed. Works from phones. Uploaded files are collected into the importer inbox on the next run; nginx accepts only `.qfx`/`.ofx` and refuses to serve them back over HTTP
 - **Light/dark theme toggle** on the dashboard itself, persisted per browser (defaults to your OS preference)
 - **Skew-proof period presets**: 3 months / 6 months / 1 year always select *complete* months (on July 10, "6 months" means Jan 1 - Jun 30), so a partial current month never dilutes your monthly averages. "This month" gives explicit month-to-date.
-- **A runtime tier configurator** (the "Tiers" button) -- assign every account to liquidity Tier 1/2/3, Retirement, Home, or Mortgage through dropdowns instead of editing code. Tier labels are editable (rename "TFSA" to "Roth IRA" or anything else -- only the depletion *order* matters to the runway model). New accounts automatically surface as "Unassigned" so they can't silently fall out of net worth. Settings persist per-browser in localStorage with JSON export/import to move them between devices or bake them back into the file's CONFIG defaults
+- **A runtime tier configurator** (the "Settings" button) -- assign every account to liquidity Tier 1/2/3, Retirement, Home, or Mortgage through dropdowns instead of editing code. Tier labels are editable (rename "TFSA" to "Roth IRA" or anything else -- only the depletion *order* matters to the runway model). New accounts automatically surface as "Unassigned" so they can't silently fall out of net worth. Settings persist per-browser in localStorage with JSON export/import to move them between devices or bake them back into the file's CONFIG defaults
 - **All computation happens client-side** in the browser; one API call fetches your full transaction history once, everything else is array filtering in JavaScript. No backend logic beyond what `actual-http-api` already exposes.
 
 ---
@@ -174,10 +174,11 @@ It prints the account id found in each file plus a ready-to-paste map line -- fi
 - **Prefer nginx-side API key injection** (`proxy_set_header`, shown above) over putting the key in `dashboard.html`'s `CONFIG.KEY` -- the key then never appears in page source.
 - **`NODE_TLS_REJECT_UNAUTHORIZED=0`** in the `actual-http-api` container disables TLS certificate verification for that container's outbound connections. It's needed because Actual Budget serves a self-signed cert on localhost, and the connection never leaves the host -- but be aware of what it does. If your Actual Budget instance serves plain HTTP internally, point `ACTUAL_SERVER_URL` at that and drop the flag.
 - **Container env vars are visible via `docker inspect`** to anyone in the `docker` group on the host. On a single-user Pi this is fine; on shared hosts, use Docker secrets or an env file with restricted permissions instead of `-e` flags.
-- **Chart.js is self-hosted** (since 1.4.0): copy `chart.umd.js` 4.4.1 into `<webroot>/vendor/`. The `<script>` tag carries a [Subresource Integrity](https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity) hash, so a modified file is refused.
+- **Nothing loads from outside** (since 2.0.0): the page is one file, with its font embedded and no chart library. Versions 1.4.0 to 1.x needed `vendor/chart.umd.js`; keep it only if you may roll back.
 - **Lock the dashboard down** (since 1.4.0) with `patch-nginx-lockdown.py`: a password prompt over everything on the dashboard port, and a read-only API (GET plus `run-query`, `/export` refused). Without it, anyone who can reach the dashboard can read and *write* your whole budget without the Actual Budget password.
 
 ## Changelog
+- **2.0.0** -- New front end. Six tabs (Where we stand, Overview, Year ahead, Income v expense, Net worth, Investments), each with a short explanation and "How to read this" notes. One period setting shared by the tabs that use it, now with year to date and 365 days. Spending drills down from group to category to transactions. Unusual months are called out. Money moved to savings and investments is shown apart from spending. Runway uses spending only, and "At today's pace" shows how long money lasts with income continuing. Investment growth is separated from money put in. Fixes: dates follow the device's own time zone instead of UTC (the wrong month could show in the evening); periods that start mid-month are averaged over the time they cover, not the number of calendar months touched; opening balances no longer count as income. Balances are added up from transactions, which loads faster, then checked against Actual. No external requests: the font is embedded and Chart.js is no longer used. Income v expense replaces the Spending Trends tab. Upgrade with `upgrade-to-2.0.py`, which keeps your CONFIG block.
 - **1.4.0** -- Security lockdown. `patch-nginx-lockdown.py` adds a password prompt (HTTP basic auth) over the dashboard, `/api/`, `/upload/` and `/config/`, makes the proxied API read-only (GET only, plus the `run-query` POST the dashboard needs) and refuses `/export`, so a device that can reach the dashboard can no longer modify or download the budget. Chart.js is now served from the dashboard's own `vendor/` folder with a Subresource Integrity hash instead of a public CDN.
 - **1.3.6** -- Documentation fixes: licence section now matches the AGPL-3.0 LICENSE file, duplicate 1.2.4 entry removed, tier-storage limitation updated for 1.3.1, and `setup.sh` no longer tells you to rename downloads (obsolete since 1.2.0). No code changes.
 - **1.3.5** -- "History only" can be set on mortgage and home-value accounts. A paid-off, closed mortgage stays in net-worth history for the months it was real but no longer counts toward today's net worth. Includes `patch-mortgage-history-only.py`.
@@ -208,7 +209,8 @@ It prints the account id found in each file plus a ready-to-paste map line -- fi
 ## Tech stack
 
 - Vanilla JavaScript, no build step, no framework
-- [Chart.js 4.4.1](https://www.chartjs.org/) via CDN for all charts
+- Charts are plain HTML, CSS and SVG, no chart library (since 2.0.0)
+- [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk) typeface, embedded, under the SIL Open Font License 1.1
 - [`actual-http-api`](https://github.com/jhonderson/actual-http-api) as the only backend dependency beyond Actual Budget itself
 
 ---
