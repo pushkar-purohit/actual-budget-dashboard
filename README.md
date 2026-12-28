@@ -182,6 +182,8 @@ sudo python3 ../patch-nginx-service.py /path/to/nginx/default.conf 3445
 - Uploaded files are read and then discarded. The figures from investment statements stay in `service/data/`, which is git-ignored.
 - An investment statement brings the Actual balance to the statement balance with one dated adjustment. If the account was already updated after that date, the balance is left alone.
 - **Anyone who can open the dashboard can apply and undo imports.** Keep it on a private network, and add a password with `patch-nginx-lockdown.py`; it covers `/svc/` too.
+- A zip of statements or bank files works too: up to 60 files, 20 MB for the zip and for each file in it.
+- **From a phone's share sheet:** send the file with `POST /svc/upload`, with the header `X-Dashboard: 1` and the file as the body. Put `link` from the answer after `#upload=` in the dashboard's address and open it: the preview appears. Nothing is written until Apply is pressed. An iPhone Shortcut can do this with "Get Contents of URL".
 - After editing `qfx_importer.py`, run `docker restart dashboard-service`.
 
 ## Security notes
@@ -195,6 +197,7 @@ sudo python3 ../patch-nginx-service.py /path/to/nginx/default.conf 3445
 - **Lock the dashboard down** (since 1.4.0) with `patch-nginx-lockdown.py`: a password prompt over everything on the dashboard port, and a read-only API (GET plus `run-query`, `/export` refused). Without it, anyone who can reach the dashboard can read and *write* your whole budget without the Actual Budget password.
 
 ## Changelog
+- **2.1.2** -- Closed accounts are no longer listed on the Investments tab. If one was open during the period, a single line keeps what moved out and its growth, so totals still add up; closed accounts no longer count in cash and biggest holdings. Uploads accept zip files. The file picker no longer filters by extension, because iPhones cannot match QFX files that way. A file sent from a phone's share sheet can open straight in the preview.
 - **2.1.1** -- Questrade statements: funds with long names were left out of the holdings list, because the name runs up to the next column. Balances were not affected. For Questrade, the check that holdings add up to the closing balance is ten times stricter, so a small missing holding is now reported too.
 - **2.1.0** -- Upload bank files and investment statements from the dashboard. A small service on the Pi (`service/`) reads QFX/OFX, Questrade monthly PDFs and IBKR activity statements (PDF or CSV), shows exactly what would change, and writes to Actual only after Apply. Import history with undo for the last import. The Investments tab gains dividends, price and US dollar effects, withdrawals, cash not invested, biggest holdings and income at 65. Without the service the dashboard works as in 2.0 and QFX uploads go through the importer as before.
 - **2.0.1** -- Fix "Couldn't load your budget" (HTTP 500). `actual-http-api` reopens the budget for each request on one shared client, so 2.0.0's parallel requests broke each other. Requests now go one at a time, and a server error is retried. `upgrade-to-2.0.py` accepts settings from before `TIER_LABELS`.

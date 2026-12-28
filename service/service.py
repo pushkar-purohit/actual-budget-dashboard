@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pushkar Purohit - AGPL-3.0
 """
-Dashboard service v2.1.1 - statement uploads for the finance dashboard.
+Dashboard service v2.1.2 - statement uploads for the finance dashboard.
 
   upload  -> read the file, keep only the figures (the file itself is not stored)
   preview -> say exactly what would change in Actual; nothing is written
@@ -20,7 +20,9 @@ Environment: ACTUAL_API_KEY (required), API_BASE, DATA_DIR, IMPORTER, PORT.
 """
 import hashlib
 import importlib.util
+import io
 import json
+import lzma
 import os
 import re
 import secrets
@@ -29,6 +31,8 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
+import zlib
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +41,7 @@ import requests
 
 import statements
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:5007/v1")
 API_KEY = os.environ.get("ACTUAL_API_KEY", "")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -45,6 +49,7 @@ IMPORTER = os.environ.get("IMPORTER", "/config/qfx_importer.py")
 PORT = int(os.environ.get("PORT", "5008"))
 MAX_FILE = 20 * 1024 * 1024
 MAX_JSON = 256 * 1024
+MAX_ZIP_FILES, MAX_ZIP_TOTAL = 60, 100 * 1024 * 1024
 KEEP_UPLOADS = 24 * 3600
 NOTE = "Reconciliation balance adjustment"
 LOCK = threading.RLock()          # one import, preview or undo at a time
@@ -173,7 +178,52 @@ def clean_uploads():
             f.unlink(missing_ok=True)
 
 
+def unzip(data):
+    """(name, content or None) for each file in a zip. Sizes are measured while reading, not taken from the zip."""
+    out, total = [], 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            files = [i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")
+                     and not i.filename.rsplit("/", 1)[-1].startswith(".")]
+            if not 1 <= len(files) <= MAX_ZIP_FILES:
+                raise Problem(f"A zip can hold between 1 and {MAX_ZIP_FILES} files.")
+            for i in files:
+                if i.flag_bits & 1:
+                    raise Problem("Password-protected zip files do not work.")
+                with z.open(i) as f:
+                    content = f.read(MAX_FILE + 1)
+                total += len(content)
+                if total > MAX_ZIP_TOTAL:
+                    raise Problem("This zip is too large once unpacked.")
+                out.append((clean_name(i.filename.rsplit("/", 1)[-1]), content if len(content) <= MAX_FILE else None))
+    except (zipfile.BadZipFile, NotImplementedError, EOFError, RuntimeError, zlib.error, lzma.LZMAError, OSError, ValueError):
+        raise Problem("This zip file could not be read.")
+    return out
+
+
+def clean_name(name):
+    return re.sub(r"[^\w .()@-]", "_", name)[:120]
+
+
 def upload(name, data):
+    """One file, or a zip of them. "link" goes after #upload= in the dashboard's address and opens the preview."""
+    ids, failed = [], []
+    if data[:4] == b"PK\x03\x04":
+        for n, content in unzip(data):
+            try:
+                if content is None:
+                    raise Problem("Larger than 20 MB.")
+                ids.append(upload_one(n, content))
+            except Problem as e:
+                failed.append([n, str(e)])
+        if not ids:
+            raise Problem(f"Nothing in this zip could be read. {failed[0][0]}: {failed[0][1]}")
+    else:
+        ids.append(upload_one(name, data))
+    return {"ids": ids, "failed": failed, "link": ",".join(ids)}
+
+
+def upload_one(name, data):
     clean_uploads()
     if len(list(DATA.glob("upload-*.json"))) > 200:
         raise Problem("Too many uploads are waiting. Try again tomorrow.", 429)
@@ -189,7 +239,7 @@ def upload(name, data):
             raise Problem("This statement could not be read. Its layout may have changed.")
     uid = secrets.token_hex(12)
     write(f"upload-{uid}.json", {"name": name, "sha": hashlib.sha256(data).hexdigest(), "parts": parts})
-    return {"id": uid, "name": name}
+    return uid
 
 
 # ── Preview ───────────────────────────────────────────────────────────────────
@@ -507,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("Refused.", 403)
             if self.path == "/upload":
                 data = self.body(MAX_FILE)
-                name = re.sub(r"[^\w .()@-]", "_", self.headers.get("X-File-Name", "file"))[:120]
+                name = clean_name(self.headers.get("X-File-Name", "file"))
                 with LOCK:
                     return upload(name, data)
             try:

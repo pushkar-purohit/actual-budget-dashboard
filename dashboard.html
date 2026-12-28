@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.1.1 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.1.2 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -385,7 +385,7 @@ const C = {
         </div>
       </div>
       <button class="hb" id="uploadBtn" onclick="pickUpload()">Upload files</button>
-      <input type="file" id="qfxFile" accept=".qfx,.ofx,.QFX,.OFX" multiple hidden>
+      <input type="file" id="qfxFile" multiple hidden>
       <button class="hb" id="maskBtn" onclick="toggleMask()" aria-pressed="false">Hide numbers</button>
       <button class="hb" id="themeBtn" onclick="toggleTheme()">Night mode</button>
       <button class="hb" id="tierBtn" onclick="openTierModal()">Settings</button>
@@ -411,12 +411,12 @@ const C = {
   <div class="panel" id="tab-investments"></div>
 </div></main>
 <footer><div class="wrap" id="footer"></div></footer>
-<div class="tier-overlay" id="impOverlay"><div class="tier-modal" role="dialog" aria-modal="true" aria-labelledby="impTitle"><div class="headrow"><h2 id="impTitle">Upload files</h2><button class="btn" id="impClose" onclick="closeImport()">Close</button></div><label class="drop" id="drop"><input type="file" id="impFiles" multiple accept=".qfx,.ofx,.pdf,.csv,.QFX,.OFX,.PDF,.CSV"><b>Choose files</b><span>or drop them here. Bank QFX or OFX, Questrade monthly PDF, IBKR activity statement PDF or CSV.</span></label>
+<div class="tier-overlay" id="impOverlay"><div class="tier-modal" role="dialog" aria-modal="true" aria-labelledby="impTitle"><div class="headrow"><h2 id="impTitle">Upload files</h2><button class="btn" id="impClose" onclick="closeImport()">Close</button></div><label class="drop" id="drop"><input type="file" id="impFiles" multiple><b>Choose files</b><span>or drop them here. Bank QFX or OFX, Questrade monthly PDF, IBKR activity statement PDF or CSV, or a zip of these.</span></label>
 <div id="impBody"></div></div></div>
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.1.1';
+const APP_VERSION='2.1.2';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -661,7 +661,7 @@ function growthOf(id,start,end){
   return {id,open,close,put,added,growth:close-open-put-added,base:open+weighted,last:tx.length?tx[tx.length-1].date:null};
 }
 function investments(start,end){
-  const rows=idsFor(['t2','t3','ret']).map(id=>({...growthOf(id,start,end),n:accName(id),role:roleOf(id)}))
+  const rows=idsFor(['t2','t3','ret']).map(id=>({...growthOf(id,start,end),n:accName(id),role:roleOf(id),shut:!!liveAccounts.find(a=>a.id===id)?.closed}))
     .filter(r=>Math.abs(r.open)+Math.abs(r.close)+Math.abs(r.put)>1).sort((a,b)=>b.close-a.close);
   const t={}; for(const k of ['open','close','put','added','growth','base']) t[k]=sum(rows.map(r=>r[k]));
   t.rate=t.base>1?t.growth/t.base:null;
@@ -946,6 +946,8 @@ function renderNetworth(){
 }
 
 // ═══ Tab 6: Investments ═══
+// Closed accounts are not listed, but money moved out of them and their growth are part of the total
+const shutRow=L=>{ const s=k=>sum(L.map(x=>x[k])), put=s('put')+s('added'), g=s('growth'); return !L.length||Math.abs(s('close'))+Math.abs(put)+Math.abs(g)<1?'':`<tr><th scope="row" style="font-weight:400">Accounts since closed</th><td>${fmt(s('close'))}</td><td>${fmt(put)}</td><td class="${g<-0.5?'neg':''}">${sgn(g)}</td><td>–</td><td>–</td></tr>`; };
 function renderInvestments(){
   const r=getDateRange(), t=today(), end=r.end>t?t:r.end, {rows,t:T}=investments(r.start,end), yrs=((D(end)-D(r.start))/864e5+1)/365.25, infl=(1+inflation())**yrs-1, real=T.rate===null?null:(1+T.rate)/(1+infl)-1;
   $('heroT').textContent=!rows.length?'No investment accounts to show':real===null?'Not enough history for this period':`${real>=0?'+':''}${pct1(real)} growth after inflation`;
@@ -955,9 +957,10 @@ function renderInvestments(){
   $('tab-investments').innerHTML=about('Answers whether your investments are really growing, not just going up because you added money. The first two sections use the balances in Actual. The rest comes from the statements you upload.')
   +(!rows.length?'':`<section style="max-width:720px"><h2>Why the total changed</h2>${how('Splits the change over the period picked at the top into money you moved in or out, and growth. Only growth is real gain. An account that was first added to Actual during the period is shown on its own line, because that money was already yours.')}
     ${W.map(([n,v],i)=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${i&&i<W.length-1?sgn(v):fmt(v)}</span></div><div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':i&&i<W.length-1?'var(--brand)':'var(--axis)'}"></div></div>`).join('')}</section>
-  <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Updated shows when the account last changed in Actual; orange means more than ${STALE_DAYS} days ago, so its growth is probably out of date.`)}
+  <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Updated shows when the account last changed in Actual; orange means more than ${STALE_DAYS} days ago, so its growth is probably out of date. Accounts you have closed are not listed. If they were open during the period, one line shows what moved out of them and how they grew, so that the total is right.`)}
     <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value</th><th>Net put in</th><th>Growth</th><th>Growth rate</th><th>Updated</th></tr></thead><tbody>
-    ${rows.map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.close)}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${sgn(x.growth)}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td><td class="${x.close>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td></tr>`).join('')}
+    ${rows.filter(x=>!x.shut).map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.close)}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${sgn(x.growth)}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td><td class="${x.close>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td></tr>`).join('')}
+    ${shutRow(rows.filter(x=>x.shut))}
     <tr class="strong"><th scope="row">All</th><td>${fmt(T.close)}</td><td>${fmt(T.put+T.added)}</td><td>${sgn(T.growth)}</td><td>${T.rate===null?'–':pct1(T.rate)}</td><td></td></tr></tbody></table></div></section>`)
   +statementSections(r.start,end)+retireSection();
 }
@@ -978,7 +981,7 @@ function statementsIn(start,end){
   for(const s of stmts()){ const a=s.start>start?s.start:start, b=s.end<end?s.end:end; if(a<=b&&spanDays(a,b)>=0.9*spanDays(s.start,s.end)) (by[s.key]??=[]).push(s); }
   return Object.values(by).map(noOverlap);
 }
-function latestStatements(){ const by={}; for(const s of stmts()) if(!by[s.account]||s.end>by[s.account].end) by[s.account]=s; return Object.values(by); }
+function latestStatements(){ const by={}, shut=new Set(liveAccounts.filter(a=>a.closed).map(a=>a.id)); for(const s of stmts()) if(!shut.has(s.account)&&(!by[s.account]||s.end>by[s.account].end)) by[s.account]=s; return Object.values(by); }
 const IS_FUND=/\b(ETF|FUND|INDEX|ISHARES|VANGUARD|SPDR|INVESCO|TRUST UNITS?)\b/i;
 const CASHLIKE=/T-?BILL|TREASURY BILL|HIGH INT|SAVINGS|MONEY MARKET|0-3 MO|ULTRA.?SHORT/i;
 const barRows=W=>{ const m=Math.max(...W.map(x=>Math.abs(x[1])),1); return W.map(([n,v,sub,plain])=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${plain?fmt(v):sgn(v)}</span></div>${sub?`<div class="s2">${sub}</div>`:''}<div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':plain?'var(--axis)':'var(--brand)'}"></div></div>`).join(''); };
@@ -1055,7 +1058,7 @@ function renderActiveTab(){
   if(selectedAccountIds) $('heroS').textContent+=' Only the accounts you picked are counted.';
 }
 function goTab(k){ if(!RENDER[k]) k='home'; if(k!==activeTab){ activeTab=k; renderActiveTab(); scrollTo(0,0); } }
-addEventListener('hashchange',()=>goTab(location.hash.slice(1)));
+addEventListener('hashchange',()=>location.hash.startsWith('#upload=')?openSent(location.hash):goTab(location.hash.slice(1)));
 function setPeriod(p){
   if(p==='custom'&&!customStart){ const r=getDateRange(); customStart=r.start; customEnd=r.end; }
   period=p; $('customStart').value=customStart; $('customEnd').value=customEnd;
@@ -1297,10 +1300,19 @@ async function addFiles(files){
   for(let i=0;i<files.length;i++){
     const f=files[i]; imp.busy=`Reading ${i+1} of ${files.length}: ${f.name}`; drawImport();
     if(f.size>20*1024*1024){ imp.failed.push([f.name,'Larger than 20 MB.']); continue; }
-    try{ imp.ids.push((await svc('upload',f,{'X-File-Name':f.name.replace(/[^\x20-\x7e]/g,'_')})).id); }
+    try{ const r=await svc('upload',f,{'X-File-Name':f.name.replace(/[^\x20-\x7e]/g,'_')}); imp.ids.push(...r.ids); imp.failed.push(...r.failed); }
     catch(e){ imp.failed.push([f.name,e.message]); }
   }
   await preview();
+}
+// Files sent from the phone's share sheet arrive as #upload=ID,ID. The link only opens the preview; Apply still has to be pressed.
+async function openSent(hash){
+  const v=hash.slice(8), ids=/^[0-9a-f]{24}(,[0-9a-f]{24})*$/.test(v)?v.split(','):[];
+  history.replaceState(null,'','#'+activeTab);
+  if(imp.busy) return notice('An import is running. Send the file again when it is done.');
+  await openImport(); if(imp.busy) return;
+  if(!ids.length){ imp.error='The file could not be read. Choose it here to see why.'; return drawImport(); }
+  imp.ids=[...new Set([...imp.ids,...ids])].slice(0,60); await preview();
 }
 async function preview(){
   if(imp.ids.length){
@@ -1450,7 +1462,7 @@ try{ [period,customStart,customEnd]=JSON.parse(sessionStorage.getItem('abdash_pe
 if(!PERIODS.some(p=>p[0]===period)) period='12m';
 if(RENDER[location.hash.slice(1)]) activeTab=location.hash.slice(1);
 renderActiveTab();
-loadAll();
+const sent=location.hash; loadAll().then(()=>{ if(sent.startsWith('#upload=')) openSent(sent); });
 </script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 services:
   dashboard-service:
     build: .
-    image: dashboard-service:2.1.1
+    image: dashboard-service:2.1.2
     container_name: dashboard-service
     restart: unless-stopped
     network_mode: host            # to reach actual-http-api on 127.0.0.1; listens on 127.0.0.1:5008 only
