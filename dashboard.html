@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.1.2 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.1.3 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -209,7 +209,7 @@
   .btn:disabled{opacity:.5;cursor:default}
   .retgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px}
   .retgrid label{display:flex;flex-direction:column;justify-content:space-between;gap:4px;font-size:15px}
-  .retgrid input,.impitem select{min-height:44px;padding:0 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;max-width:100%}
+  .retgrid input,.picker input{min-height:44px;padding:0 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;max-width:100%}
   #impBody{display:flex;flex-direction:column;gap:12px;margin-top:14px}
   #impBody h3{font-size:18px;margin-top:10px}
   .drop{margin-top:14px;display:flex;flex-direction:column;gap:4px;border:1px dashed var(--axis);border-radius:8px;padding:20px;cursor:pointer}
@@ -220,6 +220,16 @@
   .impmsg{background:var(--tint);border-radius:8px;padding:12px 16px;overflow-wrap:anywhere}
   .impmsg.bad{background:var(--note);border:1px solid var(--note-line)}
   .impitem{border-bottom:1px solid var(--border);padding:6px 0 14px;display:flex;flex-direction:column;gap:6px}
+  .picker{display:flex;flex-direction:column;gap:10px;background:var(--tint);border-radius:8px;padding:14px 16px}
+  .likely{display:flex;flex-wrap:wrap;gap:10px}
+  .picker button{min-height:48px;padding:8px 16px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font-size:18px;text-align:left;cursor:pointer}
+  .picker button:hover,.picker button:focus-visible{border-color:var(--brand);outline:2px solid var(--brand)}
+  .picker input{font-size:18px;width:100%;max-width:460px}
+  .found{display:flex;flex-direction:column;max-height:300px;overflow-y:auto;max-width:460px;border:1px solid var(--axis);border-radius:6px;background:var(--bg)}
+  .found[hidden]{display:none}
+  .found button{border:0;border-bottom:1px solid var(--border);border-radius:0;flex:none}
+  .found button:focus-visible,.found button:hover{outline:0;background:var(--tint)}
+  .found p{padding:12px 16px}
   .tier-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:55;overflow-y:auto;padding:20px}
   .tier-overlay.open{display:block}
   .tier-modal{background:var(--card);border:1px solid var(--border);border-radius:10px;max-width:900px;margin:0 auto;padding:22px}
@@ -416,7 +426,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.1.2';
+const APP_VERSION='2.1.3';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -658,7 +668,14 @@ function growthOf(id,start,end){
     if(t.transfer_id){ put+=a; weighted+=a*w; }
     else if(t===tx[0]||/^starting balance$/i.test(t['payee.name']||'')){ added+=a; weighted+=a*w; }   // first time the account appears
   }
-  return {id,open,close,put,added,growth:close-open-put-added,base:open+weighted,last:tx.length?tx[tx.length-1].date:null};
+  return {id,open,close,put,added,growth:close-open-put-added,base:open+weighted,last:valuedOn(id,end)};
+}
+// When the account's value was last known: a statement, or a balance update in Actual.
+// Money moved in or out does not count, because it says nothing about prices.
+function valuedOn(id,end=today()){
+  const tx=(txnsByAcct[id]||[]).filter(t=>t.date<=end); if(!tx.length) return null;
+  const own=tx.filter(t=>!t.transfer_id).at(-1)?.date||tx[0].date;
+  return svcData.statements.reduce((m,s)=>s.account===id&&s.end<=end&&s.end>m?s.end:m,own);
 }
 function investments(start,end){
   const rows=idsFor(['t2','t3','ret']).map(id=>({...growthOf(id,start,end),n:accName(id),role:roleOf(id),shut:!!liveAccounts.find(a=>a.id===id)?.closed}))
@@ -771,8 +788,8 @@ function homeAlerts(a){
   for(const [g,G] of Object.entries(a.groups)) for(const [c,v] of Object.entries(G.cats)) v.forEach((x,i)=>{ if(x<-500) L.push([`${fmt(-x)} came in under ${c} in ${a.months[i].label}`,'This makes spending look lower. Check that it is filed correctly in Actual.','See it','odd:'+g]); });
   const nc=a.items.filter(x=>x.c==='No category'&&!x.t.transfer_id);
   if(nc.length) L.push([plural(nc.length,'transaction')+(nc.length===1?' has':' have')+' no category',fmt(sum(nc.map(x=>Math.abs(x.a))))+' in total, last 12 months. Sort them in Actual.','','']);
-  const old=idsFor(['t2','t3','ret']).filter(id=>balanceAt(id,today())>1&&stale(txnsByAcct[id].at(-1).date)).sort((p,q)=>txnsByAcct[p].at(-1).date<txnsByAcct[q].at(-1).date?-1:1);
-  if(old.length) L.push([plural(old.length,'investment balance')+(old.length===1?' is':' are')+' out of date',`Oldest: ${accName(old[0])}, last updated ${day(txnsByAcct[old[0]].at(-1).date)}`,'See them','tab:investments']);
+  const old=idsFor(['t2','t3','ret']).filter(id=>balanceAt(id,today())>1&&stale(valuedOn(id))).sort((p,q)=>valuedOn(p)<valuedOn(q)?-1:1);
+  if(old.length) L.push([plural(old.length,'investment balance')+(old.length===1?' is':' are')+' out of date',`Oldest: ${accName(old[0])}, prices as of ${day(valuedOn(old[0]))}`,'See them','tab:investments']);
   const un=liveAccounts.filter(x=>roleOf(x.id)==='unassigned'&&!x.closed);
   if(un.length) L.push([plural(un.length,'account')+(un.length===1?' is':' are')+' not in net worth',un.slice(0,3).map(x=>x.name).join(', ')+(un.length>3?' and more':'')+'. Choose what each one is.','Settings','tiers']);
   return `<section><h2>Worth a look</h2>${how('Things the dashboard noticed that may need a decision, such as a category much higher than usual last month, or an account that has not been updated for a while. Nothing here is urgent.')}
@@ -957,8 +974,8 @@ function renderInvestments(){
   $('tab-investments').innerHTML=about('Answers whether your investments are really growing, not just going up because you added money. The first two sections use the balances in Actual. The rest comes from the statements you upload.')
   +(!rows.length?'':`<section style="max-width:720px"><h2>Why the total changed</h2>${how('Splits the change over the period picked at the top into money you moved in or out, and growth. Only growth is real gain. An account that was first added to Actual during the period is shown on its own line, because that money was already yours.')}
     ${W.map(([n,v],i)=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${i&&i<W.length-1?sgn(v):fmt(v)}</span></div><div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':i&&i<W.length-1?'var(--brand)':'var(--axis)'}"></div></div>`).join('')}</section>
-  <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Updated shows when the account last changed in Actual; orange means more than ${STALE_DAYS} days ago, so its growth is probably out of date. Accounts you have closed are not listed. If they were open during the period, one line shows what moved out of them and how they grew, so that the total is right.`)}
-    <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value</th><th>Net put in</th><th>Growth</th><th>Growth rate</th><th>Updated</th></tr></thead><tbody>
+  <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Prices as of is the date of the newest statement, or of the last balance update in Actual, not the day you uploaded it. Money moved in or out after that date is added to the value, but price changes since then are not known yet. Orange means more than ${STALE_DAYS} days ago, so upload a newer statement. Accounts you have closed are not listed. If they were open during the period, one line shows what moved out of them and how they grew, so that the total is right.`)}
+    <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value</th><th>Net put in</th><th>Growth</th><th>Growth rate</th><th>Prices as of</th></tr></thead><tbody>
     ${rows.filter(x=>!x.shut).map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.close)}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${sgn(x.growth)}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td><td class="${x.close>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td></tr>`).join('')}
     ${shutRow(rows.filter(x=>x.shut))}
     <tr class="strong"><th scope="row">All</th><td>${fmt(T.close)}</td><td>${fmt(T.put+T.added)}</td><td>${sgn(T.growth)}</td><td>${T.rate===null?'–':pct1(T.rate)}</td><td></td></tr></tbody></table></div></section>`)
@@ -1273,7 +1290,7 @@ function importTiers(){
 
 // ═══ Uploads: the Pi service reads each file, shows what would change, and
 // writes to Actual only when Apply is pressed ═══
-let svcOn=false, svcData={statements:[],retirement:{}}, imp={ids:[],failed:[],plan:null,chosen:{},busy:'',error:'',done:null,log:[]};
+let svcOn=false, svcData={statements:[],retirement:{}}, imp={ids:[],failed:[],plan:null,chosen:{},relink:new Set(),busy:'',error:'',done:null,log:[]};
 async function svc(path,body,extra){
   let r;
   try{ r=await fetch('/svc/'+path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'X-Dashboard':'1',...(extra||{'Content-Type':'application/json'})},body:extra?body:JSON.stringify(body)}); }
@@ -1286,7 +1303,7 @@ async function loadSvc(){ try{ svcData=await svc('data'); svcOn=true; }catch(e){
 function notice(msg){ $('uploadStatus').textContent=msg; $('notice').classList.toggle('show',!!msg); }
 
 async function openImport(){
-  if(!imp.busy) imp={ids:[],failed:[],plan:null,chosen:{},busy:'',error:'',done:null,log:[]};
+  if(!imp.busy) imp={ids:[],failed:[],plan:null,chosen:{},relink:new Set(),busy:'',error:'',done:null,log:[]};
   $('impOverlay').classList.add('open'); drawImport(); $('impClose').focus();
   try{ imp.log=await svc('log'); imp.error=''; }catch(e){ imp.error='The upload service on the Pi is not running, so files cannot be uploaded. '+e.message; }
   drawImport();
@@ -1341,9 +1358,37 @@ async function afterWrite(){ try{ imp.log=await svc('log'); }catch(e){} imp.busy
 
 const cents=n=>masked?'$•••':(n<0?'-':'')+'$'+(Math.abs(n)/100).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
 const signed=n=>(n>0?'+':'')+cents(n);
+// Account picker: likely accounts as buttons, and a box to type part of any name
+const words=t=>t.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w&&!/^(ending|account|bank|\d+)$/.test(w));
+function likely(i){
+  const w=words(i.label); if(!w.length) return [];
+  const L=imp.plan.accounts.map(a=>({a,n:w.filter(x=>words(a.name).includes(x)).length}));
+  return L.filter(x=>x.n===w.length).map(x=>x.a).slice(0,4);
+}
+function matches(i,q){
+  const w=q.toLowerCase().split(/\s+/).filter(Boolean), off=i.type==='statement';
+  return imp.plan.accounts.filter(a=>w.every(x=>a.name.toLowerCase().includes(x))).sort((a,b)=>(b.offbudget===off)-(a.offbudget===off)||a.name.localeCompare(b.name));
+}
+const pickBtn=(i,a)=>`<button type="button" data-act="pick:${esc(i.key)}|${esc(a.id)}">${esc(a.name)}</button>`;
+const foundList=(i,q)=>matches(i,q).map(a=>pickBtn(i,a)).join('')||'<p class="s2">No account has that in its name.</p>';
+function picker(i){
+  const L=likely(i);
+  return `<div class="picker"><b>${i.account?`Now ${esc(i.account.name)}. Change it to:`:'Which account in Actual is this?'}</b>${L.length?`<div class="likely">${L.map(a=>pickBtn(i,a)).join('')}</div>`:''}
+    <input type="search" data-find="${esc(i.key)}" placeholder="${L.length?'Or type part of another name':'Type part of the name'}" aria-label="Find the account in Actual for ${esc(i.label)}" autocomplete="off" autocorrect="off" spellcheck="false"><div class="found" hidden></div></div>`;
+}
+function findAccount(el){ const i=imp.plan?.items.find(x=>x.key===el.dataset.find), box=el.nextElementSibling; if(i){ box.innerHTML=foundList(i,el.value); box.hidden=false; box.scrollTop=0; box.scrollIntoView({block:'nearest'}); } }
+for(const n of ['focusin','input']) document.addEventListener(n,e=>{ if(e.target.dataset?.find) findAccount(e.target); });
+document.addEventListener('keydown',e=>{
+  const box=e.target.closest?.('.picker')?.querySelector('.found'); if(!box) return;
+  const B=[...box.querySelectorAll('button')], at=B.indexOf(e.target), find=e.target.dataset.find;
+  if(e.key==='ArrowDown'&&(find||at>=0)){ e.preventDefault(); B[at+1]?.focus(); }
+  else if(e.key==='ArrowUp'&&at>=0){ e.preventDefault(); (B[at-1]||box.previousElementSibling).focus(); }
+  else if(e.key==='Enter'&&find&&e.target.value.trim()&&B.length===1) B[0].click();
+});
 function impItem(i){
-  const pick=(i.account&&!(i.key in imp.chosen))?`<span>${esc(i.account.name)}</span> <button class="acct-action" data-act="relink:${esc(i.key)}">Change</button>`
-    :`<select data-link="${esc(i.key)}" aria-label="Account in Actual for ${esc(i.label)}"><option value="">Choose the account in Actual…</option>${imp.plan.accounts.map(a=>`<option value="${esc(a.id)}"${i.account?.id===a.id?' selected':''}>${esc(a.name)}</option>`).join('')}</select>`;
+  const first=imp.plan.items.find(x=>x.key===i.key)===i, open=!i.account||imp.relink.has(i.key);
+  const pick=open?(first?picker(i):'<span class="s2">Uses the account you choose for this one above.</span>')
+    :`<span>${esc(i.account.name)}</span>${first?` <button class="acct-action" data-act="relink:${esc(i.key)}">Change</button>`:''}`;
   let what='';
   if(i.type==='bank'){
     what=!i.account?`${plural(i.count,'transaction')}, ${day(i.from)} to ${day(i.to)}.`
@@ -1375,12 +1420,11 @@ function drawImport(){
    ${p.items.map(impItem).join('')}
    ${p.totals.length?`<div class="scroll"><table class="plain num" style="margin-top:12px"><thead><tr><th>Balance in Actual</th><th>Now</th><th>After</th></tr></thead><tbody>${p.totals.map(t=>`<tr><th scope="row">${esc(t.name)}</th><td>${cents(t.before)}</td><td style="font-weight:${t.after!==t.before?700:400}">${cents(t.after)}</td></tr>`).join('')}</tbody></table></div>`:''}
    <div class="tools" style="margin-top:16px"><button class="btn pri" data-act="apply"${p.ready&&work&&!imp.busy?'':' disabled'}>Apply</button><button class="btn" data-act="clear"${B}>Clear</button></div>
-   ${!p.ready?'<p class="small">Choose an account for every file first. The choice is remembered for next time.</p>':!work?'<p class="small">Everything in these files is already in Actual.</p>':''}`:''}
+   ${!p.ready?'<p class="small">Choose an account for every statement or bank file first. The choice is remembered for next time.</p>':!work?'<p class="small">Everything in these files is already in Actual.</p>':''}`:''}
   ${imp.log.length?`<h3>Import history</h3>${imp.log.slice(0,10).map(e=>`<div class="impitem"><div class="headrow"><b>${day(e.at.slice(0,10))}, ${e.at.slice(11,16)}</b>${e.undo?`<button class="btn" data-act="undo:${esc(e.id)}"${B}>Undo</button>`:''}</div>${e.state==='undone'?'<div class="s2">Undone</div>':e.state!=='done'?'<div class="neg">Stopped part way. Undo it before you try again.</div>':''}${e.summary.map(s=>`<div class="s2">${impSummary(s)}</div>`).join('')}</div>`).join('')}<p class="small">Undo removes the transactions that the import added. It does not change ones that were matched.</p>`:''}`;
 }
 document.addEventListener('change',e=>{
   if(e.target.id==='impFiles'){ const f=[...e.target.files]; e.target.value=''; addFiles(f); }
-  else if(e.target.dataset?.link){ imp.chosen[e.target.dataset.link]=e.target.value; preview(); }
   else if(e.target.id==='qfxFile') uploadQfx(e.target);
 });
 for(const n of ['dragover','dragleave','drop']) document.addEventListener(n,e=>{
@@ -1390,8 +1434,9 @@ for(const n of ['dragover','dragleave','drop']) document.addEventListener(n,e=>{
 document.addEventListener('click',e=>{
   if(e.target===$('impOverlay')) return closeImport();
   const a=e.target.closest('[data-act]')?.dataset.act; if(!a) return;
-  if(a==='upload') pickUpload(); else if(a==='apply') applyImport(); else if(a==='clear'){ imp.ids=[]; imp.plan=null; imp.failed=[]; imp.chosen={}; drawImport(); }
-  else if(a.startsWith('undo:')) undoImport(a.slice(5)); else if(a.startsWith('relink:')){ const k=a.slice(7); imp.chosen[k]=imp.plan.items.find(i=>i.key===k).account.id; drawImport(); }
+  if(a==='upload') pickUpload(); else if(a==='apply') applyImport(); else if(a==='clear'){ imp.ids=[]; imp.plan=null; imp.failed=[]; imp.chosen={}; imp.relink.clear(); drawImport(); }
+  else if(a.startsWith('undo:')) undoImport(a.slice(5)); else if(a.startsWith('relink:')){ imp.relink.add(a.slice(7)); drawImport(); document.querySelector(`[data-find="${CSS.escape(a.slice(7))}"]`)?.focus(); }
+  else if(a.startsWith('pick:')&&!imp.busy){ const [k,id]=a.slice(5).split('|'); imp.chosen[k]=id; imp.relink.delete(k); preview(); }
 });
 function pickUpload(){ svcOn?openImport():$('qfxFile').click(); }
 
