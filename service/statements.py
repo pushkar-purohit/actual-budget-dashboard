@@ -72,7 +72,8 @@ def finish(s):
     if s["end"] > date.today().isoformat():
         raise StatementError(f"This statement ends in the future ({s['end']}).")
     held = sum(h["value"] for h in s["holdings"]) + s["cash"]
-    if abs(held - s["close"]) > max(5, abs(s["close"]) * 0.005):
+    tol = 0.005 if s["broker"] == "IBKR" else 0.0005      # IBKR's total includes dividends not yet paid
+    if abs(held - s["close"]) > max(5, abs(s["close"]) * tol):
         s["warnings"].append("The holdings that could be read do not add up to the closing balance, "
                              "so the holdings list may be incomplete. The balance itself is fine.")
     for k in ("open", "close", "deposits", "withdrawals", "dividends", "interest", "tax", "fees", "cash"):
@@ -95,7 +96,7 @@ def _row(block, label):
     return cells(m.group(1)) if m else None
 
 
-HOLD_Q = re.compile(r"^\s*([A-Z][A-Z0-9.\-]{0,11})\s{2,}(\S.*?)\s{2,}(?:BK|HMV|HMVD|ND)\s+(.*)$")
+HOLD_Q = re.compile(r"^\s*([A-Z][A-Z0-9.\-]{0,11})\s{2,}(\S.*?)\s+(?:BK|HMVD?|ND)\s+(-?[\d(].*)$")
 
 
 def questrade(text):

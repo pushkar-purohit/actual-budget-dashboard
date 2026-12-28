@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pushkar Purohit - AGPL-3.0
 """
-Dashboard service v2.1.0 - statement uploads for the finance dashboard.
+Dashboard service v2.1.1 - statement uploads for the finance dashboard.
 
   upload  -> read the file, keep only the figures (the file itself is not stored)
   preview -> say exactly what would change in Actual; nothing is written
@@ -37,7 +37,7 @@ import requests
 
 import statements
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:5007/v1")
 API_KEY = os.environ.get("ACTUAL_API_KEY", "")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
