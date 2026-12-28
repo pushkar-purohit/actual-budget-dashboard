@@ -14,20 +14,23 @@ Run:  python3 upgrade-to-2.0.py NEW_dashboard.html CURRENT_dashboard.html
 import datetime
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
 
 START = "const C = {"
-REQUIRED = ["API", "KEY", "BID", "START", "OB_ACCOUNTS", "ACCT_GROUPS", "TIER_LABELS",
+# TIER_LABELS and INFLATION are not listed: older settings lack them and the page has defaults
+REQUIRED = ["API", "KEY", "BID", "START", "OB_ACCOUNTS", "ACCT_GROUPS",
             "OFF_BUDGET_NAMES", "INCOME_CATEGORY_IDS"]
 
 
 def config_span(text, label):
     """Start and end of the CONFIG object, skipping braces in strings and comments."""
-    if text.count(START) != 1:
-        sys.exit(f"ERROR: expected one '{START}' in the {label} file, found {text.count(START)}")
-    start = text.index(START)
+    found = [m.start() for m in re.finditer("^" + re.escape(START), text, re.M)]  # not mentions in comments
+    if len(found) != 1:
+        sys.exit(f"ERROR: expected one '{START}' line in the {label} file, found {len(found)}")
+    start = found[0]
     i, depth, quote = start + len(START) - 1, 0, None
     while i < len(text):
         ch = text[i]
