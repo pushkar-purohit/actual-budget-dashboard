@@ -167,6 +167,23 @@ It prints the account id found in each file plus a ready-to-paste map line -- fi
 
 ---
 
+### 7. Set up the upload service (optional)
+
+The service lets the dashboard upload QFX/OFX files and Questrade or IBKR statements, preview the changes and apply them. It needs Docker Compose and a configured `qfx_importer.py` (step 6), whose account map and duplicate protection it uses.
+
+```bash
+cd service
+bash install.sh /path/to/nginx/default.conf      # as your normal user; builds, checks, starts
+sudo python3 ../patch-nginx-service.py /path/to/nginx/default.conf 3445
+# then test and reload nginx
+```
+
+- It runs as your user in a read-only container without extra privileges, and listens on 127.0.0.1:5008 only.
+- Uploaded files are read and then discarded. The figures from investment statements stay in `service/data/`, which is git-ignored.
+- An investment statement brings the Actual balance to the statement balance with one dated adjustment. If the account was already updated after that date, the balance is left alone.
+- **Anyone who can open the dashboard can apply and undo imports.** Keep it on a private network, and add a password with `patch-nginx-lockdown.py`; it covers `/svc/` too.
+- After editing `qfx_importer.py`, run `docker restart dashboard-service`.
+
 ## Security notes
 
 - **The wrapper's API key is not a real boundary.** As noted above, `actual-http-api` was observed serving requests without any key. The loopback binding in the setup command is what actually protects you -- verify it with `ss -tlnp | grep 5007` (should show `127.0.0.1:5007`) and a keyless `curl` from another machine (should refuse to connect).
@@ -178,6 +195,7 @@ It prints the account id found in each file plus a ready-to-paste map line -- fi
 - **Lock the dashboard down** (since 1.4.0) with `patch-nginx-lockdown.py`: a password prompt over everything on the dashboard port, and a read-only API (GET plus `run-query`, `/export` refused). Without it, anyone who can reach the dashboard can read and *write* your whole budget without the Actual Budget password.
 
 ## Changelog
+- **2.1.0** -- Upload bank files and investment statements from the dashboard. A small service on the Pi (`service/`) reads QFX/OFX, Questrade monthly PDFs and IBKR activity statements (PDF or CSV), shows exactly what would change, and writes to Actual only after Apply. Import history with undo for the last import. The Investments tab gains dividends, price and US dollar effects, withdrawals, cash not invested, biggest holdings and income at 65. Without the service the dashboard works as in 2.0 and QFX uploads go through the importer as before.
 - **2.0.1** -- Fix "Couldn't load your budget" (HTTP 500). `actual-http-api` reopens the budget for each request on one shared client, so 2.0.0's parallel requests broke each other. Requests now go one at a time, and a server error is retried. `upgrade-to-2.0.py` accepts settings from before `TIER_LABELS`.
 - **2.0.0** -- New front end. Six tabs (Where we stand, Overview, Year ahead, Income v expense, Net worth, Investments), each with a short explanation and "How to read this" notes. One period setting shared by the tabs that use it, now with year to date and 365 days. Spending drills down from group to category to transactions. Unusual months are called out. Money moved to savings and investments is shown apart from spending. Runway uses spending only, and "At today's pace" shows how long money lasts with income continuing. Investment growth is separated from money put in. Fixes: dates follow the device's own time zone instead of UTC (the wrong month could show in the evening); periods that start mid-month are averaged over the time they cover, not the number of calendar months touched; opening balances no longer count as income. Balances are added up from transactions, which loads faster, then checked against Actual. No external requests: the font is embedded and Chart.js is no longer used. Income v expense replaces the Spending Trends tab. Upgrade with `upgrade-to-2.0.py`, which keeps your CONFIG block.
 - **1.4.0** -- Security lockdown. `patch-nginx-lockdown.py` adds a password prompt (HTTP basic auth) over the dashboard, `/api/`, `/upload/` and `/config/`, makes the proxied API read-only (GET only, plus the `run-query` POST the dashboard needs) and refuses `/export`, so a device that can reach the dashboard can no longer modify or download the budget. Chart.js is now served from the dashboard's own `vendor/` folder with a Subresource Integrity hash instead of a public CDN.

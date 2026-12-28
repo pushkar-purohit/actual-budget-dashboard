@@ -1,0 +1,24 @@
+# Dashboard service. Settings come from .env, which install.sh writes.
+services:
+  dashboard-service:
+    build: .
+    image: dashboard-service:2.1.0
+    container_name: dashboard-service
+    restart: unless-stopped
+    network_mode: host            # to reach actual-http-api on 127.0.0.1; listens on 127.0.0.1:5008 only
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      ACTUAL_API_KEY: "${ACTUAL_API_KEY}"
+      TZ: "${SVC_TZ}"
+    volumes:
+      - ./data:/data
+      - "${IMPORTER_PATH}:/config/qfx_importer.py:ro"
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 768m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "3"}

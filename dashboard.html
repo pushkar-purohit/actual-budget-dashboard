@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.0.1 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.1.0 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -203,6 +203,23 @@
   /* Tier settings */
   .btn{font-size:15px;min-height:44px;padding:0 14px;border:1px solid var(--axis);border-radius:6px;background:transparent;color:var(--text)}
   .btn:hover{background:var(--tint)}
+  .btn[aria-pressed=true],.pri{background:var(--brand);border-color:var(--brand);color:#fff}
+  .btn[aria-pressed=true]:hover,.pri:hover{background:var(--brand)}
+  [data-theme=dark] .btn[aria-pressed=true],[data-theme=dark] .pri{background:#8fc3a5;border-color:#8fc3a5;color:#0a2114}
+  .btn:disabled{opacity:.5;cursor:default}
+  .retgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px}
+  .retgrid label{display:flex;flex-direction:column;justify-content:space-between;gap:4px;font-size:15px}
+  .retgrid input,.impitem select{min-height:44px;padding:0 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;max-width:100%}
+  #impBody{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+  #impBody h3{font-size:18px;margin-top:10px}
+  .drop{margin-top:14px;display:flex;flex-direction:column;gap:4px;border:1px dashed var(--axis);border-radius:8px;padding:20px;cursor:pointer}
+  .drop:hover,.drop.over{background:var(--tint)}
+  .drop input{position:absolute;opacity:0;width:1px;height:1px}
+  .drop:focus-within{outline:3px solid var(--brand);outline-offset:2px}
+  .drop span{font-size:15px;color:var(--text3)}
+  .impmsg{background:var(--tint);border-radius:8px;padding:12px 16px;overflow-wrap:anywhere}
+  .impmsg.bad{background:var(--note);border:1px solid var(--note-line)}
+  .impitem{border-bottom:1px solid var(--border);padding:6px 0 14px;display:flex;flex-direction:column;gap:6px}
   .tier-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:55;overflow-y:auto;padding:20px}
   .tier-overlay.open{display:block}
   .tier-modal{background:var(--card);border:1px solid var(--border);border-radius:10px;max-width:900px;margin:0 auto;padding:22px}
@@ -367,8 +384,8 @@ const C = {
           <div id="acctList"></div>
         </div>
       </div>
-      <button class="hb" id="uploadBtn" onclick="pickQfx()">Upload QFX</button>
-      <input type="file" id="qfxFile" accept=".qfx,.ofx,.QFX,.OFX" multiple hidden onchange="uploadQfx(this)">
+      <button class="hb" id="uploadBtn" onclick="pickUpload()">Upload files</button>
+      <input type="file" id="qfxFile" accept=".qfx,.ofx,.QFX,.OFX" multiple hidden>
       <button class="hb" id="maskBtn" onclick="toggleMask()" aria-pressed="false">Hide numbers</button>
       <button class="hb" id="themeBtn" onclick="toggleTheme()">Night mode</button>
       <button class="hb" id="tierBtn" onclick="openTierModal()">Settings</button>
@@ -394,10 +411,12 @@ const C = {
   <div class="panel" id="tab-investments"></div>
 </div></main>
 <footer><div class="wrap" id="footer"></div></footer>
+<div class="tier-overlay" id="impOverlay"><div class="tier-modal" role="dialog" aria-modal="true" aria-labelledby="impTitle"><div class="headrow"><h2 id="impTitle">Upload files</h2><button class="btn" id="impClose" onclick="closeImport()">Close</button></div><label class="drop" id="drop"><input type="file" id="impFiles" multiple accept=".qfx,.ofx,.pdf,.csv,.QFX,.OFX,.PDF,.CSV"><b>Choose files</b><span>or drop them here. Bank QFX or OFX, Questrade monthly PDF, IBKR activity statement PDF or CSV.</span></label>
+<div id="impBody"></div></div></div>
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.0.1';
+const APP_VERSION='2.1.0';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -528,8 +547,9 @@ async function loadAll(){
   loadNo++;
   const btn=$('refreshBtn'); btn.disabled=true; btn.textContent='Refreshing…';
   try{
+    const extra=loadSvc();   // the Pi service answers from its own files, not through the shared API client
     await loadAccounts(); await fetchCategories(); await fetchAllTransactions();
-    computeBalances(); buildDropdown(); groupOrder=null; ready=true;
+    await extra; computeBalances(); buildDropdown(); groupOrder=null; ready=true;
     renderActiveTab();
     $('footer').textContent='v'+APP_VERSION+' · '+allTxns.length.toLocaleString('en-CA')+' transactions · Updated '+new Date().toLocaleString('en-CA',{dateStyle:'medium',timeStyle:'short'});
     // Optional extras: the page works without them
@@ -932,15 +952,91 @@ function renderInvestments(){
   $('heroS').textContent=rows.length?`${day(r.start)} to ${day(end)}. You have ${fmt(T.close)} invested. Money you put in does not count as growth.`:selectedAccountIds?'None of the accounts you picked is an investment account.':'Mark your investment accounts under Settings.';
   $('heroX').innerHTML=!rows.length?'':`<div class="stats num"><div class="s"><div>Growth before inflation</div><strong>${T.rate===null?'–':pct1(T.rate)}</strong></div><div class="s"><div>Inflation over the same time</div><strong>${pct1(infl)}</strong><div>${pct1(inflation())} a year assumed</div></div><div class="s"><div>Growth in dollars</div><strong>${sgn(T.growth)}</strong></div><div class="s"><div>${T.put>=0?'You put in':'You took out'}</div><strong>${fmt(Math.abs(T.put))}</strong></div></div>`;
   const W=[['You had',T.open],[T.put>=0?'You put in':'You took out',T.put],['Accounts added to Actual',T.added],['Growth (prices and dividends)',T.growth],['You have now',T.close]].filter((x,i)=>i===0||i===4||Math.abs(x[1])>=1), m=Math.max(...W.map(x=>Math.abs(x[1])),1);
-  $('tab-investments').innerHTML=about('Answers whether your investments are really growing, not just going up because you added money. For now it works from the balances in Actual. Holdings, dividends, withdrawals and the effect of the US dollar arrive once statements can be uploaded.')
+  $('tab-investments').innerHTML=about('Answers whether your investments are really growing, not just going up because you added money. The first two sections use the balances in Actual. The rest comes from the statements you upload.')
   +(!rows.length?'':`<section style="max-width:720px"><h2>Why the total changed</h2>${how('Splits the change over the period picked at the top into money you moved in or out, and growth. Only growth is real gain. An account that was first added to Actual during the period is shown on its own line, because that money was already yours.')}
     ${W.map(([n,v],i)=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${i&&i<W.length-1?sgn(v):fmt(v)}</span></div><div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':i&&i<W.length-1?'var(--brand)':'var(--axis)'}"></div></div>`).join('')}</section>
   <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Updated shows when the account last changed in Actual; orange means more than ${STALE_DAYS} days ago, so its growth is probably out of date.`)}
     <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value</th><th>Net put in</th><th>Growth</th><th>Growth rate</th><th>Updated</th></tr></thead><tbody>
     ${rows.map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.close)}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${sgn(x.growth)}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td><td class="${x.close>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td></tr>`).join('')}
     <tr class="strong"><th scope="row">All</th><td>${fmt(T.close)}</td><td>${fmt(T.put+T.added)}</td><td>${sgn(T.growth)}</td><td>${T.rate===null?'–':pct1(T.rate)}</td><td></td></tr></tbody></table></div></section>`)
-  +`<section><h2>From your statements</h2><div class="soon" style="margin-top:12px"><strong>Coming in version 2.1</strong><p>Upload Questrade and IBKR statements here to see dividends, what was sold to pay for withdrawals, cash not invested, the effect of the US dollar, your biggest holdings, and what you could live on at 65.</p></div></section>`;
+  +statementSections(r.start,end)+retireSection();
 }
+
+// ═══ From uploaded statements ═══
+const stmts=()=>svcData.statements.filter(s=>acctNameToId&&liveAccounts.some(a=>a.id===s.account)&&picked(s.account));
+const spanDays=(a,b)=>Math.round((D(b)-D(a))/864e5)+1;
+// One account can have a yearly statement and monthly ones for the same time. Keep the
+// set without overlaps that covers the most days, so nothing is counted twice.
+function noOverlap(list){
+  const L=[...list].sort((a,b)=>a.end<b.end?-1:a.end>b.end?1:0), best=[{d:0,p:[]}];
+  L.forEach((s,i)=>{ let k=i; while(k&&L[k-1].end>=s.start) k--; const d=best[k].d+spanDays(s.start,s.end); best.push(d>best[i].d?{d,p:[...best[k].p,s]}:best[i]); });
+  return best[L.length].p;
+}
+// Statements at least 90% inside the period, per account
+function statementsIn(start,end){
+  const by={};
+  for(const s of stmts()){ const a=s.start>start?s.start:start, b=s.end<end?s.end:end; if(a<=b&&spanDays(a,b)>=0.9*spanDays(s.start,s.end)) (by[s.key]??=[]).push(s); }
+  return Object.values(by).map(noOverlap);
+}
+function latestStatements(){ const by={}; for(const s of stmts()) if(!by[s.account]||s.end>by[s.account].end) by[s.account]=s; return Object.values(by); }
+const IS_FUND=/\b(ETF|FUND|INDEX|ISHARES|VANGUARD|SPDR|INVESCO|TRUST UNITS?)\b/i;
+const CASHLIKE=/T-?BILL|TREASURY BILL|HIGH INT|SAVINGS|MONEY MARKET|0-3 MO|ULTRA.?SHORT/i;
+const barRows=W=>{ const m=Math.max(...W.map(x=>Math.abs(x[1])),1); return W.map(([n,v,sub,plain])=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${plain?fmt(v):sgn(v)}</span></div>${sub?`<div class="s2">${sub}</div>`:''}<div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':plain?'var(--axis)':'var(--brand)'}"></div></div>`).join(''); };
+function statementSections(start,end){
+  if(!svcOn) return `<section><h2>From your statements</h2><div class="soon" style="margin-top:12px"><strong>The upload service is not running</strong><p>Dividends, cash not invested, the effect of the US dollar and your biggest holdings come from statements uploaded to the Pi.</p></div></section>`;
+  const all=stmts();
+  if(!all.length) return `<section><h2>From your statements</h2><div class="soon" style="margin-top:12px"><strong>${svcData.statements.length?'No statements for the accounts you picked':'No statements yet'}</strong><p>Upload Questrade monthly statements or IBKR activity statements to see dividends, what paid for withdrawals, cash not invested, the effect of the US dollar and your biggest holdings.</p><button class="pill" style="margin-top:12px" data-act="upload">Upload statements</button></div></section>`;
+  const sets=statementsIn(start,end), L=sets.flat(), S=k=>sum(L.map(s=>s[k])), income=s=>s.dividends+s.interest;
+  let h='';
+  if(!L.length) h+=`<section><h2>Where the growth came from</h2><p class="sub">No statement falls inside this period. Your statements run from ${day(all.reduce((m,s)=>s.start<m?s.start:m,all[0].start))} to ${day(all.reduce((m,s)=>s.end>m?s.end:m,all[0].end))}. Pick a longer period, or upload newer statements.</p></section>`;
+  else{
+    const cost=S('tax')+S('fees'), usd=S('usd_effect'), change=S('close')-S('open')-S('deposits')+S('withdrawals')-S('dividends')-S('interest')+cost;
+    const W=[['Dividends and interest',S('dividends')+S('interest')],['US dollar rose or fell',usd],['Prices went up or down',change-usd],['Tax withheld and fees',-cost]].filter(x=>Math.abs(x[1])>=1);
+    const cover=sets.filter(x=>x.length).map(x=>`<tr><th scope="row">${esc(x[0].label)}</th><td>${day(x[0].start)}</td><td>${day(x[x.length-1].end)}</td><td>${x.length}</td></tr>`).join('');
+    h+=`<div class="cols"><section><h2>Where the growth came from</h2>${how('Splits growth by its source, using your statements. Dividends and interest are paid to you in cash. US shares are worth more in Canadian dollars when the US dollar rises, even if the shares do not move; that part is an estimate, from what you held in US dollars at the start of each statement. The rest is the shares themselves going up or down.')}
+      ${barRows(W)}<details class="how"><summary>Which statements this covers</summary><div><p>Only these dates are counted here, so the total can differ from the growth at the top of the page.</p><div class="scroll"><table class="plain num"><thead><tr><th>Account</th><th>From</th><th>To</th><th>Statements</th></tr></thead><tbody>${cover}</tbody></table></div></div></details></section>`;
+    const wd=L.filter(s=>s.withdrawals>=1).map(s=>({s,inc:Math.min(s.withdrawals,income(s))})), out=sum(wd.map(x=>x.s.withdrawals)), rest=out-sum(wd.map(x=>x.inc));
+    h+=`<section><h2>${!wd.length?'Nothing was taken out':rest<1?'Dividends covered everything you took out':`${fmt(rest)} came out of your savings`}</h2>${how('Money taken out of investment accounts, and whether dividends and interest from the same statement could have paid for it. The rest came from cash you had set aside or from selling investments, which leaves less to grow.')}
+      ${wd.length?`<div class="scroll"><table class="plain num"><thead><tr><th>Statement to</th><th>Taken out</th><th>From dividends</th><th>From savings</th></tr></thead><tbody>${wd.map(({s,inc})=>`<tr><th scope="row">${day(s.end)}<span class="s2">${esc(accName(s.account))}</span></th><td>${fmt(s.withdrawals)}</td><td>${fmt(inc)}</td><td style="font-weight:${s.withdrawals-inc>=1?700:400}">${fmt(s.withdrawals-inc)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="sub">No withdrawals in the statements for this period.</p>'}</section></div>`;
+  }
+  const now=latestStatements(), cash=now.filter(s=>s.cash>=1).sort((a,b)=>b.cash-a.cash), idle=sum(now.map(s=>s.cash)), total=sum(now.map(s=>s.close));
+  const H={}; for(const s of now) for(const x of s.holdings){ const e=H[x.symbol]??={n:x.name,sym:x.symbol,v:0,cost:0,a:new Set()}; e.v+=x.value; e.cost+=x.cost; e.a.add(accName(s.account)); if(IS_FUND.test(x.name)) e.fund=true; if(CASHLIKE.test(x.name)) e.cash=true; }
+  const hold=Object.values(H).sort((a,b)=>b.v-a.v), like=sum(hold.filter(x=>x.cash).map(x=>x.v)), big=hold.filter(x=>!x.fund&&!x.cash&&x.v>0.1*total);
+  h+=`<div class="cols"><section><h2>${fmt(idle)} is sitting in cash</h2>${how('Cash inside investment accounts that has not been invested, from the newest statement of each account. It does not grow until it buys something. Cash-like funds, such as a savings ETF or a treasury bill fund, pay interest but do not grow the way shares do.')}
+    ${cash.map(s=>`<div class="row num"><span>${esc(accName(s.account))}<small>on ${day(s.end)}</small></span><b>${fmt(s.cash)}</b></div>`).join('')||'<p class="sub">Everything is invested.</p>'}${like>=1?`<p class="small">Another ${fmt(like)} is in cash-like funds.</p>`:''}</section>
+  <section><h2>Biggest holdings</h2>${how('Your largest investments across all accounts, from the newest statement of each account. More than 10% in one company is marked in orange, because a sharp drop in it would be felt across everything. Index funds spread money over hundreds of companies.')}
+    <p class="sub">${big.length?`${esc(big[0].n)} is ${pct(big[0].v/total)} of everything on your statements.`:'No single company is more than 10% of your investments.'}</p>
+    <div class="scroll"><table class="plain num"><thead><tr><th>Holding</th><th>Value</th><th>Gain</th><th>Share</th></tr></thead><tbody>${hold.slice(0,10).map(x=>`<tr><th scope="row">${esc(x.sym)}<span class="s2">${esc(x.n)}</span></th><td>${fmt(x.v)}</td><td class="${x.v<x.cost?'neg':''}">${sgn(x.v-x.cost)}</td><td class="${big.includes(x)?'neg':''}" style="font-weight:${big.includes(x)?700:400}">${pct(x.v/total)}</td></tr>`).join('')}</tbody></table></div></section></div>`;
+  return h;
+}
+
+// ═══ What you could live on at 65 ═══
+let retJob='stay', retGrow=3.5, retEdit=false;
+const RET_FIELDS=[['years','Years until you are 65'],['pension_stay','Work pension if you stay, a month'],['pension_leave','Work pension if you leave now, a month'],['cpp','CPP for both, a month'],['oas','OAS for both, a month'],['need','What you need a month (empty: today\'s spending)']];
+function retireSection(){
+  if(!svcOn) return '';
+  const R=svcData.retirement||{}, set=R.years!==undefined&&['pension_stay','pension_leave','cpp','oas'].some(k=>R[k]!==undefined);
+  const intro=how('A rough monthly income at 65 for the household, before tax and in today\'s dollars. It adds up 4% a year from your TFSA and retirement accounts, the work pension, CPP and OAS. "Stays" assumes keeping the job with the pension until 65. "Leaves" uses the smaller pension you would get after leaving now. The slider sets how fast investments grow above inflation. It assumes you add nothing more. These are estimates, not a promise.');
+  if(!set||retEdit) return `<section><h2>What you could live on at 65</h2>${intro}<form id="retForm" class="tintbox" style="max-width:720px"><p style="margin-bottom:14px">Enter amounts in today's dollars, from the pension statement and My Service Canada. They are kept on the Pi.</p><div class="retgrid">${RET_FIELDS.map(([k,n])=>`<label>${n}<input name="${k}" type="number" min="0" step="any" inputmode="decimal" value="${masked?'':R[k]??''}"${masked?' disabled':''}></label>`).join('')}</div><p class="small neg" id="retErr" role="alert"></p><div class="tools" style="margin-top:14px"><button class="btn pri"${masked?' disabled':''}>Save</button>${set?'<button type="button" class="btn" data-act="ret:cancel">Cancel</button>':''}</div>${masked?'<p class="small">Press Show numbers to edit.</p>':''}</form></section>`;
+  const base=sum(idsFor(['t3','ret']).map(id=>balanceAt(id,today()))), inv=base*(1+retGrow/100)**R.years*0.04/12, pen=R[retJob==='stay'?'pension_stay':'pension_leave']||0;
+  const lm=lastMonths(12), a=analyse(lm.start,lm.end), need=R.need||a.E/a.N;
+  const G=[['TFSA and retirement accounts',inv,'#257de0'],['Work pension',pen,'#f47230'],['CPP',R.cpp||0,'#6aa22c'],['OAS',R.oas||0,'#6a4ce2']].filter(g=>g[1]>=1), tot=sum(G.map(g=>g[1])), mx=Math.max(tot,need)*1.02;
+  return `<section><div class="headrow"><h2>What you could live on at 65</h2><div class="tools"><button class="btn" data-act="ret:stay" aria-pressed="${retJob==='stay'}">Stays in the job</button><button class="btn" data-act="ret:leave" aria-pressed="${retJob==='leave'}">Leaves now</button><button class="btn" data-act="ret:edit">Edit figures</button></div></div>${intro}
+    <div class="tintbox"><div class="big2 num">${fmt(tot)}</div><p>a month before tax, in today's dollars. That is ${fmt(Math.abs(tot-need))} ${tot>=need?'more':'less'} than ${R.need?'you said you need':'you spend now, housing included'}.</p>
+    <div style="position:relative;padding-bottom:26px"><div class="mix" role="img" aria-label="${esc(G.map(g=>g[0]+' '+fmt(g[1])).join(', '))}">${G.map(g=>`<i style="width:${g[1]/mx*100}%;background:${g[2]}"${tip(g[0]+': '+fmt(g[1]))}></i>`).join('')}</div><i style="position:absolute;left:${need/mx*100}%;top:0;height:44px;border-left:2px solid var(--text)"></i><span class="s2" style="position:absolute;bottom:0;right:${Math.max(0,100-need/mx*100)}%;padding-right:6px">${R.need?'Need':'Spending now'} ${fmt(need)}</span></div>
+    <div class="mixkey num">${G.map(g=>`<div><span class="sw" style="background:${g[2]}"></span><div>${g[0]}<strong>${fmt(g[1])}</strong></div></div>`).join('')}</div>
+    <label style="display:block;margin-top:18px">Growth above inflation each year: <b id="retG">${retGrow.toFixed(1)}%</b><input type="range" id="retGrow" min="0" max="7" step="0.5" value="${retGrow}"></label></div></section>`;
+}
+document.addEventListener('input',e=>{ if(e.target.id==='retGrow') $('retG').textContent=(+e.target.value).toFixed(1)+'%'; });
+document.addEventListener('change',e=>{ if(e.target.id==='retGrow'){ retGrow=+e.target.value; keepScroll(); $('retGrow').focus({preventScroll:true}); } });
+const keepScroll=()=>{ const y=scrollY; renderActiveTab(); scrollTo(0,y); };
+document.addEventListener('click',e=>{ const a=e.target.closest('[data-act]')?.dataset.act; if(!a?.startsWith('ret:')) return; const v=a.slice(4); if(v==='edit'||v==='cancel') retEdit=v==='edit'; else retJob=v; keepScroll(); });
+document.addEventListener('submit',async e=>{
+  if(e.target.id!=='retForm') return; e.preventDefault();
+  const b={}; for(const [k] of RET_FIELDS){ const v=e.target.elements[k].value; if(v!=='') b[k]=+v; }
+  if(b.years===undefined||!['pension_stay','pension_leave','cpp','oas'].some(k=>b[k]!==undefined)){ $('retErr').textContent='Enter the years until 65 and at least one income.'; return; }
+  try{ svcData.retirement=await svc('retirement',b); retEdit=false; keepScroll(); }catch(x){ $('retErr').textContent=x.message; }
+});
 
 // ═══ Switching tabs, periods and display ═══
 const RENDER={home:renderHome,overview:renderOverview,year:renderYear,ie:renderIE,networth:renderNetworth,investments:renderInvestments};
@@ -1172,29 +1268,137 @@ function importTiers(){
 }
 
 
-/* qfx-upload */
-// Uploads statements straight from any device on the tailnet. nginx accepts
-// PUT of .qfx/.ofx into the webroot's upload/ folder; the importer moves them
-// to the inbox on its next run (within 5 minutes) and emails the result.
-function pickQfx(){ $('qfxFile').click(); }
+// ═══ Uploads: the Pi service reads each file, shows what would change, and
+// writes to Actual only when Apply is pressed ═══
+let svcOn=false, svcData={statements:[],retirement:{}}, imp={ids:[],failed:[],plan:null,chosen:{},busy:'',error:'',done:null,log:[]};
+async function svc(path,body,extra){
+  let r;
+  try{ r=await fetch('/svc/'+path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'X-Dashboard':'1',...(extra||{'Content-Type':'application/json'})},body:extra?body:JSON.stringify(body)}); }
+  catch(e){ throw new Error('The Pi did not answer.'); }
+  const d=await r.json().catch(()=>null);
+  if(!r.ok||!d) throw Object.assign(new Error(d?.error||`The Pi service answered HTTP ${r.status}.`),{status:r.status});
+  return d;
+}
+async function loadSvc(){ try{ svcData=await svc('data'); svcOn=true; }catch(e){ svcOn=false; } }
 function notice(msg){ $('uploadStatus').textContent=msg; $('notice').classList.toggle('show',!!msg); }
 
+async function openImport(){
+  if(!imp.busy) imp={ids:[],failed:[],plan:null,chosen:{},busy:'',error:'',done:null,log:[]};
+  $('impOverlay').classList.add('open'); drawImport(); $('impClose').focus();
+  try{ imp.log=await svc('log'); imp.error=''; }catch(e){ imp.error='The upload service on the Pi is not running, so files cannot be uploaded. '+e.message; }
+  drawImport();
+}
+function closeImport(){ if(imp.busy) return; $('impOverlay').classList.remove('open'); $('uploadBtn').focus(); }
+addEventListener('keydown',e=>{ if(e.key==='Escape'&&$('impOverlay').classList.contains('open')) closeImport(); });
+
+async function addFiles(files){
+  files=[...files]; if(!files.length||imp.busy) return;
+  imp.done=null; imp.error=''; imp.failed=[];
+  for(let i=0;i<files.length;i++){
+    const f=files[i]; imp.busy=`Reading ${i+1} of ${files.length}: ${f.name}`; drawImport();
+    if(f.size>20*1024*1024){ imp.failed.push([f.name,'Larger than 20 MB.']); continue; }
+    try{ imp.ids.push((await svc('upload',f,{'X-File-Name':f.name.replace(/[^\x20-\x7e]/g,'_')})).id); }
+    catch(e){ imp.failed.push([f.name,e.message]); }
+  }
+  await preview();
+}
+async function preview(){
+  if(imp.ids.length){
+    imp.busy='Comparing with Actual. Nothing is written yet.'; drawImport();
+    try{ imp.plan=await svc('preview',{ids:imp.ids,accounts:imp.chosen}); }
+    catch(e){ imp.error=e.message; imp.plan=null; if(e.status===410) imp.ids=[]; }
+  }
+  imp.busy=''; drawImport();
+}
+async function applyImport(){
+  imp.busy='Updating Actual. Keep this page open.'; imp.error=''; drawImport();
+  try{ imp.done=await svc('apply',{ids:imp.ids,accounts:imp.chosen,token:imp.plan.token}); imp.ids=[]; imp.plan=null; }
+  catch(e){
+    imp.error=e.message;
+    if(e.status===409){ await preview(); return; }
+    imp.plan=null;
+  }
+  await afterWrite();
+}
+async function undoImport(id){
+  imp.busy='Undoing the import.'; imp.error=''; imp.done=null; drawImport();
+  try{ await svc('undo',{id}); imp.ids=[]; imp.plan=null; }catch(e){ imp.error=e.message; }
+  await afterWrite();
+}
+async function afterWrite(){ try{ imp.log=await svc('log'); }catch(e){} imp.busy=''; drawImport(); loadAll(); }
+
+const cents=n=>masked?'$•••':(n<0?'-':'')+'$'+(Math.abs(n)/100).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
+const signed=n=>(n>0?'+':'')+cents(n);
+function impItem(i){
+  const pick=(i.account&&!(i.key in imp.chosen))?`<span>${esc(i.account.name)}</span> <button class="acct-action" data-act="relink:${esc(i.key)}">Change</button>`
+    :`<select data-link="${esc(i.key)}" aria-label="Account in Actual for ${esc(i.label)}"><option value="">Choose the account in Actual…</option>${imp.plan.accounts.map(a=>`<option value="${esc(a.id)}"${i.account?.id===a.id?' selected':''}>${esc(a.name)}</option>`).join('')}</select>`;
+  let what='';
+  if(i.type==='bank'){
+    what=!i.account?`${plural(i.count,'transaction')}, ${day(i.from)} to ${day(i.to)}.`
+      :`<b>${i.new.length?plural(i.new.length,'new transaction'):'Nothing new'}</b>${i.skipped?`, ${i.skipped} already in Actual`:''}. ${day(i.from)} to ${day(i.to)}.`
+      +(i.new.length?`<details class="how"><summary>See the new transactions</summary><div class="scroll" style="max-height:320px;overflow:auto"><table class="plain num"><tbody>${i.new.map(t=>`<tr><th scope="row">${day(t.date)}</th><td style="text-align:left;white-space:normal">${esc(t.payee_name||t.notes||'')}</td><td class="${t.amount<0?'neg':''}">${cents(t.amount)}</td></tr>`).join('')}</tbody></table></div></details>`:'')
+      +(i.bank_says?`<p class="small neg">The bank says the balance on ${day(i.bank_says.date)} was ${cents(i.bank_says.amount)}. Actual would show ${cents(i.bank_says.actual)}. Some transactions may be missing or doubled.</p>`:'');
+  }else{
+    what=`Statement for ${day(i.start)} to ${day(i.end)}, closing at <b>${fmt(i.close)}</b>.`;
+    if(i.account) what+=i.newer?` Actual was already updated on ${day(i.newer)}, so its balance stays as it is. The statement is kept for the Investments tab.`
+      :i.adjust?` Actual shows ${cents(i.was)} on that day, so an adjustment of <b>${signed(i.adjust)}</b> is added.`:' Actual already matches.';
+    if(i.replaces) what+=' You uploaded this statement before; the new copy replaces it.';
+  }
+  return `<div class="impitem"><div class="headrow"><b>${esc(i.label)}</b><span class="s2" style="overflow-wrap:anywhere">${esc(i.file)}</span></div><div>${pick}</div><div class="num">${what}</div>${i.warnings.map(w=>`<p class="small neg">${esc(w)}</p>`).join('')}</div>`;
+}
+function impSummary(s){
+  if(s.kind==='bank') return `${esc(s.account)}: ${s.new} added${s.matched?`, ${s.matched} matched to transactions already there`:''}${s.skipped?`, ${s.skipped} skipped as already there`:''}${s.missing?`, <span class="neg">${s.missing} not accepted by Actual</span>`:''}`;
+  return `${esc(s.account)}: statement to ${day(s.end)}, ${s.adjust?'balance adjusted by '+signed(s.adjust):s.newer?'balance left alone':'balance already right'}`;
+}
+function drawImport(){
+  const p=imp.plan, B=imp.busy?' disabled':'';
+  const work=p&&p.items.some(i=>i.type==='statement'||i.new?.length);
+  $('impFiles').disabled=!!imp.busy;     // stays in place: redrawing it would lose files being picked
+  $('impBody').innerHTML=`
+  ${imp.error?`<p class="impmsg bad" role="alert">${esc(imp.error)}</p>`:''}
+  ${imp.done?`<div class="impmsg"><b>Done. Actual is up to date.</b>${imp.done.summary.map(s=>`<div>${impSummary(s)}</div>`).join('')}</div>`:''}
+  ${imp.failed.length?`<div class="impmsg bad"><b>Not read</b>${imp.failed.map(([n,m])=>`<div>${esc(n)}: ${esc(m)}</div>`).join('')}</div>`:''}
+  ${imp.busy?`<p class="impmsg" role="status">${esc(imp.busy)}</p>`:''}
+  ${p?`<h3>What will change</h3><p class="small" style="margin-top:0">Nothing is written to Actual until you press Apply.</p>
+   ${p.items.map(impItem).join('')}
+   ${p.totals.length?`<div class="scroll"><table class="plain num" style="margin-top:12px"><thead><tr><th>Balance in Actual</th><th>Now</th><th>After</th></tr></thead><tbody>${p.totals.map(t=>`<tr><th scope="row">${esc(t.name)}</th><td>${cents(t.before)}</td><td style="font-weight:${t.after!==t.before?700:400}">${cents(t.after)}</td></tr>`).join('')}</tbody></table></div>`:''}
+   <div class="tools" style="margin-top:16px"><button class="btn pri" data-act="apply"${p.ready&&work&&!imp.busy?'':' disabled'}>Apply</button><button class="btn" data-act="clear"${B}>Clear</button></div>
+   ${!p.ready?'<p class="small">Choose an account for every file first. The choice is remembered for next time.</p>':!work?'<p class="small">Everything in these files is already in Actual.</p>':''}`:''}
+  ${imp.log.length?`<h3>Import history</h3>${imp.log.slice(0,10).map(e=>`<div class="impitem"><div class="headrow"><b>${day(e.at.slice(0,10))}, ${e.at.slice(11,16)}</b>${e.undo?`<button class="btn" data-act="undo:${esc(e.id)}"${B}>Undo</button>`:''}</div>${e.state==='undone'?'<div class="s2">Undone</div>':e.state!=='done'?'<div class="neg">Stopped part way. Undo it before you try again.</div>':''}${e.summary.map(s=>`<div class="s2">${impSummary(s)}</div>`).join('')}</div>`).join('')}<p class="small">Undo removes the transactions that the import added. It does not change ones that were matched.</p>`:''}`;
+}
+document.addEventListener('change',e=>{
+  if(e.target.id==='impFiles'){ const f=[...e.target.files]; e.target.value=''; addFiles(f); }
+  else if(e.target.dataset?.link){ imp.chosen[e.target.dataset.link]=e.target.value; preview(); }
+  else if(e.target.id==='qfxFile') uploadQfx(e.target);
+});
+for(const n of ['dragover','dragleave','drop']) document.addEventListener(n,e=>{
+  const d=e.target.closest?.('#drop'); if(n!=='dragleave'&&$('impOverlay').classList.contains('open')) e.preventDefault();
+  if(!d) return; d.classList.toggle('over',n==='dragover'); if(n==='drop') addFiles(e.dataTransfer.files);
+});
+document.addEventListener('click',e=>{
+  if(e.target===$('impOverlay')) return closeImport();
+  const a=e.target.closest('[data-act]')?.dataset.act; if(!a) return;
+  if(a==='upload') pickUpload(); else if(a==='apply') applyImport(); else if(a==='clear'){ imp.ids=[]; imp.plan=null; imp.failed=[]; imp.chosen={}; drawImport(); }
+  else if(a.startsWith('undo:')) undoImport(a.slice(5)); else if(a.startsWith('relink:')){ const k=a.slice(7); imp.chosen[k]=imp.plan.items.find(i=>i.key===k).account.id; drawImport(); }
+});
+function pickUpload(){ svcOn?openImport():$('qfxFile').click(); }
+
+/* qfx-upload */
+// Without the service (not installed, or stopped), bank files still go the old
+// way: into the upload/ folder, where qfx_importer.py collects them.
 async function uploadQfx(input){
   const files=[...input.files]; input.value='';
   if(!files.length) return;
   const btn=$('uploadBtn'), ok=[], failed=[];
   btn.disabled=true;
   for(let i=0;i<files.length;i++){
-    const f=files[i];
-    // Keep only characters the server-side filename pattern allows
-    const safe=f.name.replace(/[^A-Za-z0-9._ ()@-]/g,'_');
+    const f=files[i], safe=f.name.replace(/[^A-Za-z0-9._ ()@-]/g,'_');
     if(!/\.(qfx|ofx)$/i.test(safe)){ failed.push(f.name+' (not a .qfx or .ofx file)'); continue; }
     if(f.size>20*1024*1024){ failed.push(f.name+' (larger than 20 MB)'); continue; }
     notice(`Uploading ${i+1} of ${files.length}: ${f.name}…`);
     try{
       const r=await fetch('/upload/'+encodeURIComponent(safe),{method:'PUT',body:f});
-      if(r.ok) ok.push(safe);
-      else failed.push(`${f.name} (server answered HTTP ${r.status})`);
+      if(r.ok) ok.push(safe); else failed.push(`${f.name} (server answered HTTP ${r.status})`);
     }catch(e){ failed.push(`${f.name} (${e.message})`); }
   }
   btn.disabled=false;
@@ -1204,7 +1408,6 @@ async function uploadQfx(input){
   notice(m.join(' '));
   if(ok.length&&!failed.length) setTimeout(()=>notice(''),60000);
 }
-
 /* tier-sync */
 // Tier assignments live on the server at /config/tiers.json (written by nginx
 // WebDAV PUT), with localStorage kept as an offline cache. This is what makes
