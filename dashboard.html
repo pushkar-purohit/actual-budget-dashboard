@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.0.0 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.0.1 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -397,7 +397,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.0.0';
+const APP_VERSION='2.0.1';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -474,10 +474,19 @@ function getMonths(start,end){
 }
 
 // ═══ Loading ═══
-async function api(path,opt){
-  const r=await fetch(C.API+`/budgets/${C.BID}/`+path,{headers:hdrs,...opt});
-  if(!r.ok) throw new Error(path.split('/')[0]+' answered HTTP '+r.status);
-  const d=await r.json(); return d.data??d;
+// One request at a time. actual-http-api shares a single Actual client and
+// reopens the budget for every request, so overlapping requests break each
+// other (HTTP 500). The importer or another open dashboard can still collide
+// with one, so a server error is tried again before giving up.
+let apiQueue=Promise.resolve();
+function api(path,opt){ const p=apiQueue.then(()=>request(path,opt)); apiQueue=p.catch(()=>{}); return p; }
+async function request(path,opt){
+  for(let wait of [1000,3000,0]){
+    const r=await fetch(C.API+`/budgets/${C.BID}/`+path,{headers:hdrs,...opt});
+    if(r.ok){ const d=await r.json(); return d.data??d; }
+    if(r.status<500||!wait) throw new Error(path.split('/')[0]+' answered HTTP '+r.status);
+    await new Promise(f=>setTimeout(f,wait));
+  }
 }
 const queryTxns=select=>api('run-query',{method:'POST',body:JSON.stringify({ActualQLquery:{table:'transactions',select}})});
 async function fetchAllTransactions(){
@@ -503,9 +512,11 @@ async function loadAccounts(){
 // Balances are added up from the transactions already loaded, which is fast.
 // Afterwards each one is compared with the balance Actual itself reports.
 function computeBalances(){ const t=today(); bal={}; for(const a of liveAccounts) if(!a.closed) bal[a.name]=balanceAt(a.id,t); }
+let loadNo=0;
 async function verifyBalances(){
-  const bad=[];
+  const bad=[], mine=loadNo;
   for(const a of liveAccounts.filter(a=>!a.closed)){
+    if(mine!==loadNo) return;   // refreshed meanwhile
     try{
       const d=await api(`accounts/${a.id}/balance`), raw=typeof d==='number'?d:d?.balance;
       if(typeof raw==='number'&&Math.abs(raw/100-(bal[a.name]||0))>1) bad.push({n:a.name,live:raw/100,mine:bal[a.name]||0});
@@ -514,9 +525,10 @@ async function verifyBalances(){
   balanceIssues=bad; if(bad.length) renderActiveTab();
 }
 async function loadAll(){
+  loadNo++;
   const btn=$('refreshBtn'); btn.disabled=true; btn.textContent='Refreshing…';
   try{
-    await Promise.all([loadAccounts(),fetchCategories(),fetchAllTransactions()]);
+    await loadAccounts(); await fetchCategories(); await fetchAllTransactions();
     computeBalances(); buildDropdown(); groupOrder=null; ready=true;
     renderActiveTab();
     $('footer').textContent='v'+APP_VERSION+' · '+allTxns.length.toLocaleString('en-CA')+' transactions · Updated '+new Date().toLocaleString('en-CA',{dateStyle:'medium',timeStyle:'short'});
