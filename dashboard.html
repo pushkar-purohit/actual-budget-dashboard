@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.2.0 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.2.1 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -434,7 +434,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.2.0';
+const APP_VERSION='2.2.1';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -454,7 +454,7 @@ let allTxns=[], txnById={}, txnsByAcct={}, catNameMap={}, catGroupMap={}, acctNa
 let monthBudget=null, schedules=null, balanceIssues=[], ready=false;
 let selectedAccountIds=null, masked=false;
 let activeTab='home', period='12m', customStart='', customEnd='';
-let drill={g:null,c:null}, expandedGroups=new Set(), extraPay=0;
+let drill={g:null,c:null}, expandedGroups=new Set();
 
 // ═══ Formatting ═══
 const fmt=n=> masked ? '$•••' : (Math.round(n)<0?'-':'')+'$'+Math.abs(Math.round(n)).toLocaleString('en-CA');
@@ -596,8 +596,19 @@ function classify(t){
   const role=roleOf(other.account), name=accName(other.account);
   if(role==='t1') return null;                                     // still cash
   if(['t2','t3','ret'].includes(role)) return {k:'save',g:'Moved to savings',c:name,a:-t.amount/100};
+  if(t.amount>0) return null;                                      // money from a loan or mortgage: neither earned, nor spending undone
   return cat?{k:'spend',g:catGroupMap[t.category]||'Other',c:cat,a:-t.amount/100}
             :{k:'spend',g:'Other transfers',c:name,a:-t.amount/100};
+}
+// Money that came in from a loan, a mortgage or another account outside the budget, for the note under the totals
+function loanMoney(start,end){
+  const acc=spendAccounts(), from=new Set(); let a=0;
+  for(const t of allTxns){
+    if(t.date<start||t.date>end||t.amount<=0||!t.transfer_id||!acc.has(t.account)||isIncome(t)) continue;
+    const o=txnById[t.transfer_id]; if(!o||C.OB_ACCOUNTS[o.account]||['t1','t2','t3','ret'].includes(roleOf(o.account))) continue;
+    a+=t.amount/100; from.add(accName(o.account));
+  }
+  return a>=1?`<p class="small">${fmt(a)} came in from ${esc([...from].join(' and '))} in this time. It is not counted as income, and it does not lower spending.</p>`:'';
 }
 const accName=id=>liveAccounts.find(a=>a.id===id)?.name||C.OFF_BUDGET_NAMES?.[id]||'Another account';
 const spendAccounts=()=>new Set(Object.keys(C.OB_ACCOUNTS).filter(id=>!selectedAccountIds||selectedAccountIds.includes(id)));
@@ -743,9 +754,7 @@ function renderHome(){
     <div class="xl" style="color:#e6e6ee">${a.months.map(m=>`<span>${m.mon}</span>`).join('')}</div>`;
 
   $('tab-home').innerHTML=about('A quick check of where things stand: are you spending more than you earn, is your net worth still growing, and what needs attention. Start here; the other tabs give the detail. This tab always looks at the last 12 complete months.')
-    +`<div class="cols">${homeWhy(w)}${homeInvest()}</div>`+homeGap(gap,save,w.cash)
-    +`<div class="cols">${homeChanged()}${homeAlerts(a)}</div>`+homeBudget()+homeBills();
-  if($('extra')) updateExtra();
+    +`<div class="cols">${homeWhy(w)}${homeInvest()}</div>`+loanMoney(a.start,a.end)+homeAlerts(a)+homeBudget()+homeBills();
 }
 function homeWhy(w){
   const end=today(), f=firstDate(); let start=addDays(end,-364); const short=start<f; if(short) start=f;
@@ -773,38 +782,6 @@ function homeInvest(){
     ${by.map(x=>`<tr><th scope="row">${esc(x.n)}</th><td>${fmt(x.c)}</td><td>${fmt(x.p)}</td><td class="${x.g<0?'neg':''}">${sgn(x.g)}</td></tr>`).join('')}
     <tr class="strong"><th scope="row">All</th><td>${fmt(t.close)}</td><td>${fmt(t.put)}</td><td class="${t.growth<0?'neg':''}">${sgn(t.growth)}</td></tr></tbody></table></div>
     ${old.length?`<p class="small">${old.length===1?esc(old[0].n)+' was':plural(old.length,'account')+' were'} last updated more than ${STALE_DAYS} days ago, so growth may be out of date.</p>`:''}${part?`<p class="small">${plural(part,'account')} could only be measured for part of this time. The Investments tab shows the dates.</p>`:''}</section>`;
-}
-function homeGap(gap,save,cash){
-  const drop=gap+save; if(drop<=0) return '';
-  homeGap.v={drop,cash};
-  return `<section class="tintbox"><h2>What would close the gap?</h2>
-    ${how('The gap is how much more leaves your bank accounts than comes in, in an average month. Move the slider to see what extra take-home pay, or the same amount of lower spending, would do to your cash.').replace('class="how"','class="how onTint"')}
-    <div class="cols" style="gap:24px 56px;align-items:center">
-    <div style="flex:1 1 340px;min-width:0"><label for="extra" class="headrow" style="margin:8px 0 10px;flex-wrap:nowrap"><span>Extra take-home pay each month</span><strong id="extraV"></strong></label>
-    <input id="extra" type="range" min="0" max="${Math.max(4000,Math.ceil(drop*1.5/500)*500)}" step="100" value="${extraPay}" oninput="extraPay=+this.value;updateExtra()">
-    <p style="color:var(--text2);margin-top:6px">${gap>0?`${fmt(gap)} more covers your spending. `:''}${save>0?`${fmt(drop)} more ${gap>0?'also ':''}covers your savings.`:''}</p></div>
-    <div style="flex:1 1 340px;display:flex;flex-wrap:wrap;gap:16px 40px"><div>Cash each month<div class="big2 num" id="xNet"></div></div><div>Cash lasts<div class="big2 num" id="xLast"></div></div></div></div></section>`;
-}
-function updateExtra(){
-  const {drop,cash}=homeGap.v, n=extraPay-drop;
-  $('extraV').textContent='$'+extraPay.toLocaleString('en-CA'); $('xNet').textContent=sgn(n);
-  $('xLast').textContent=n>=0?'It grows':cash<=0?'None left':span(cash/-n);
-}
-function homeChanged(){
-  const r1=lastMonths(6), r0=lastMonths(6,6), head=`<h2>What changed in your spending</h2>${how('Compares your average month in the last 6 complete months with the 6 months before. Only changes of at least $25 a month are listed, biggest first. Costs that show up in fewer than 3 of the 12 months are left out, since one trip or yearly bill would hide everything else.')}`;
-  if(r0.start<firstDate()) return `<section>${head}<p class="sub">This needs 12 complete months of history.</p></section>`;
-  const get=r=>{ const a=analyse(r.start,r.end), o={}; for(const x of a.items){ const q=(o[x.g+'\n'+x.c]??={n:x.c,a:0,k:0,m:new Set()}); q.a+=x.a; q.k++; q.m.add(x.t.date.slice(0,7)); } return o; };
-  const A=get(r1),B=get(r0), out=[];
-  for(const k of new Set([...Object.keys(A),...Object.keys(B)])){
-    const x=A[k]||{a:0,k:0,m:new Set()}, y=B[k]||{a:0,k:0,m:new Set()}, d=(x.a-y.a)/6;
-    if(x.m.size+y.m.size<3||Math.abs(d)<25) continue;
-    let why='';
-    if(x.a>0&&y.a>0&&x.k&&y.k){ const kf=Math.log(x.k/y.k), pf=Math.log((x.a/x.k)/(y.a/y.k)); why=Math.abs(kf)>Math.abs(pf)?(kf>0?', bought more often':', bought less often'):(pf>0?', more each time':', less each time'); }
-    out.push({n:(x.n||y.n),d,s:`${fmt(x.a/6)} a month, was ${fmt(y.a/6)}${why}`});
-  }
-  out.sort((p,q)=>Math.abs(q.d)-Math.abs(p.d));
-  return `<section>${head}<p class="sub">Average month, last 6 months against the 6 before.</p>
-    ${out.slice(0,6).map(v=>`<div class="row"><span><span class="t">${esc(v.n)}</span><small>${esc(v.s)}</small></span><b class="num">${sgn(v.d)}</b></div>`).join('')||'<p>Nothing moved by more than $25 a month.</p>'}</section>`;
 }
 const STALE_DAYS=45, stale=d=>d&&d<addDays(today(),-STALE_DAYS);
 function homeAlerts(a){
@@ -864,7 +841,7 @@ function groupColor(g){
 function renderOverview(){
   const r=getDateRange(), a=analyse(r.start,r.end); periodHero(a);
   $('tab-overview').innerHTML=about('Totals for whatever period you pick at the top: income, spending by group, and net worth. Use it to answer where the money went.')
-    +`<section id="spendSec">${spendSection(a)}</section>`+overviewNW()+runway(a);
+    +`<section id="spendSec">${spendSection(a)}</section>`+loanMoney(a.start,a.end)+overviewNW()+runway(a);
 }
 function spendSection(a){
   const gs=Object.entries(a.groups).map(([n,g])=>({n,a:sum(g.total),cats:Object.entries(g.cats).map(([c,v])=>({n:c,a:sum(v),v})).sort((x,y)=>y.a-x.a),v:g.total})).filter(g=>Math.abs(g.a)>=0.5).sort((x,y)=>y.a-x.a);
@@ -1042,7 +1019,7 @@ function renderIE(){
     <div class="odd">${list.map(u=>`<button data-act="${esc('odd:'+u.g)}"><span><span style="display:block;font-weight:700">${esc(u.c)} in ${u.m.label}</span><span class="s2">${fmt(u.v)}, usually about ${fmt(u.u)} a month</span></span><strong class="num">+${fmt(u.x)}</strong></button>`).join('')}</div>${more>0?`<p class="small">The biggest ${list.length} are listed. ${more} more ${more===1?'is':'are'} marked ▲ in the table.</p>`:''}</section>
   <section id="ieSec"><div class="headrow"><h2>Month by month</h2><span class="muted">Click a group to see its categories.</span></div>
     ${how('Each column is one month of the period picked at the top, with the average month and the whole period at the right. Income is at the top, spending below it. Click a group to open its categories. Cells marked ▲ in yellow are unusual months, explained in the section above. Moved to savings is money sent to TFSAs and similar: it is not spending, but it does leave your bank account. Left over is income minus spending minus savings; red means more went out than came in that month.')}
-    <div class="scroll iewrap" id="ieWrap">${ieTable(a,un)}</div></section>`;
+    <div class="scroll iewrap" id="ieWrap">${ieTable(a,un)}</div>${loanMoney(a.start,a.end)}</section>`;
 }
 function ieTable(a,un){
   const n=a.months.length, one=n<2, cell=(v,cls='')=>`<td class="${cls||(v<-0.5?'neg':'')}">${Math.abs(v)<0.5?'–':fmt(v)}</td>`;
