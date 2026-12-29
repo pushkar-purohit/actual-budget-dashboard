@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pushkar Purohit - AGPL-3.0
 """
-Dashboard service v2.1.4 - statement uploads for the finance dashboard.
+Dashboard service v2.2.0 - statement uploads and the Year ahead forecast.
 
   upload  -> read the file, keep only the figures (the file itself is not stored)
   preview -> say exactly what would change in Actual; nothing is written
@@ -12,6 +12,10 @@ QFX/OFX files use the account map and duplicate protection of the existing
 qfx_importer.py, which is mounted read-only, so both routes behave the same.
 Investment statements bring the Actual balance to the statement balance with one
 dated adjustment, and keep dividends, cash and holdings for the Investments tab.
+
+The forecast is worked out in forecast.py from figures the dashboard sends. It
+does not read Actual, and those figures are not stored. Planned costs typed in
+on the Year ahead tab are kept in plans.json, never in Actual.
 
 Listens on 127.0.0.1 only; nginx passes /svc/ to it. Every request to
 actual-http-api goes one at a time, because it shares a single Actual client.
@@ -39,9 +43,10 @@ from pathlib import Path
 
 import requests
 
+import forecast
 import statements
 
-VERSION = "2.1.4"
+VERSION = "2.2.0"
 API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:5007/v1")
 API_KEY = os.environ.get("ACTUAL_API_KEY", "")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -49,6 +54,7 @@ IMPORTER = os.environ.get("IMPORTER", "/config/qfx_importer.py")
 PORT = int(os.environ.get("PORT", "5008"))
 MAX_FILE = 20 * 1024 * 1024
 MAX_JSON = 256 * 1024
+MAX_FIGURES, MAX_ITEMS = 12 * 1024 * 1024, 60_000
 MAX_ZIP_FILES, MAX_ZIP_TOTAL = 60, 100 * 1024 * 1024
 KEEP_UPLOADS = 24 * 3600
 NOTE = "Reconciliation balance adjustment"
@@ -509,6 +515,61 @@ def save_retirement(body):
     return out
 
 
+# ── Year ahead: planned costs, and the forecast ───────────────────────────────
+
+def number(v, low=0, high=10_000_000):
+    # abs() < inf also refuses NaN, which compares false with everything
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < float("inf") or not low <= v <= high:
+        raise Problem("Use positive numbers only.")
+    return v
+
+
+def text(v, limit=80):
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(v if v is not None else "")).strip()[:limit]
+
+
+def save_plans(body):
+    costs = body.get("costs", [])
+    if not isinstance(costs, list) or len(costs) > 60:
+        raise Problem("At most 60 planned costs.")
+    out = {"costs": []}
+    for c in costs:
+        if not isinstance(c, dict) or not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", str(c.get("month", ""))) or c.get("every") not in ("once", "month", "year"):
+            raise Problem("Each planned cost needs a month and how often it comes.")
+        name, amount = text(c.get("name")), number(c.get("amount"))
+        if not name or amount < 0.01:
+            raise Problem("Each planned cost needs a name and an amount.")
+        out["costs"].append({"name": name, "amount": amount, "month": c["month"], "every": c["every"]})
+    for k in ("income", "save"):
+        if body.get(k) not in (None, ""):
+            out[k] = number(body[k])
+    write("plans.json", out)
+    return out
+
+
+def make_forecast(body):
+    big = 1_000_000_000
+    try:
+        asof = as_date(body["today"])
+        rows = body["items"]
+        if not isinstance(rows, list) or len(rows) > MAX_ITEMS or not 2000 <= asof.year <= 2100:
+            raise ValueError
+        items = []
+        for d, k, g, c, p, a in rows:
+            if k not in ("income", "spend", "save"):
+                raise ValueError
+            items.append({"d": as_date(d), "k": k, "g": text(g), "c": text(c), "p": text(p), "a": number(a, -big, big)})
+        sched = [{"n": text(s["n"]) or "Scheduled payment", "p": text(s.get("p")), "d": as_date(s["d"]), "a": number(s["a"]),
+                  "frequency": s.get("frequency"), "interval": min(max(int(s.get("interval") or 1), 1), 60)}
+                 for s in body.get("schedules", [])[:500]]
+        cash = number(body.get("cash", 0), -big, big)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise Problem("Bad request.")
+    plans = read("plans.json", {})
+    out = forecast.forecast(items, asof, sched, plans.get("costs", []), cash, plans.get("income"), plans.get("save"))
+    return {**out, "test": forecast.test(items, asof), "plans": plans}
+
+
 # ── HTTP ──────────────────────────────────────────────────────────────────────
 
 class Handler(BaseHTTPRequestHandler):
@@ -562,6 +623,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Dashboard") != "1":
                 self.close_connection = True
                 raise Problem("Refused.", 403)
+            if self.path == "/forecast":        # reads nothing that an import writes, so it does not wait for one
+                try:
+                    b = json.loads(self.body(MAX_FIGURES))
+                except ValueError:
+                    raise Problem("Bad request.")
+                if not isinstance(b, dict):
+                    raise Problem("Bad request.")
+                return make_forecast(b)
             if self.path == "/upload":
                 data = self.body(MAX_FILE)
                 name = clean_name(self.headers.get("X-File-Name", "file"))
@@ -582,6 +651,8 @@ class Handler(BaseHTTPRequestHandler):
                     return undo(b.get("id"))
                 if self.path == "/retirement":
                     return save_retirement(b)
+                if self.path == "/plans":
+                    return save_plans(b)
             raise Problem("Not found.", 404)
         self.handle_route(run)
 

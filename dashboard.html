@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.1.5 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.2.0 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -107,6 +107,12 @@
   .tintbox input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--brand);cursor:pointer}
   .big2{font-size:34px;font-weight:700;letter-spacing:-.02em;line-height:1.25}
   .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px 56px}
+  .fbars{display:flex;gap:6px;overflow-x:auto}
+  .fbars button{flex:1 1 0;min-width:52px;padding:6px 0;border:0;border-radius:6px;background:none;color:var(--text);font:inherit;font-size:15px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:5px}
+  .fbars button:hover,.fbars button[aria-pressed=true]{background:var(--tint)}
+  .fbars b{font-size:14px;font-weight:600}
+  .fbars .st{display:flex;flex-direction:column;gap:2px;width:70%;max-width:44px}
+  .fbars .st i:first-child{border-radius:4px 4px 0 0}
   .soon{border:1px dashed var(--axis);border-radius:10px;padding:20px 22px;color:var(--text2);max-width:75ch}
   .soon p{margin-top:6px}
   .pill{border:0;border-radius:6px;min-height:44px;padding:0 14px;background:var(--tint);color:var(--on-tint);font-size:15px;font-weight:600;white-space:nowrap}
@@ -209,7 +215,7 @@
   .btn:disabled{opacity:.5;cursor:default}
   .retgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px}
   .retgrid label{display:flex;flex-direction:column;justify-content:space-between;gap:4px;font-size:15px}
-  .retgrid input,.picker input{min-height:44px;padding:0 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;max-width:100%}
+  .retgrid input,.retgrid select,.picker input{min-height:44px;padding:0 10px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;max-width:100%}
   #impBody{display:flex;flex-direction:column;gap:12px;margin-top:14px}
   #impBody h3{font-size:18px;margin-top:10px}
   .drop{margin-top:14px;display:flex;flex-direction:column;gap:4px;border:1px dashed var(--axis);border-radius:8px;padding:20px;cursor:pointer}
@@ -428,7 +434,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.1.5';
+const APP_VERSION='2.2.0';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -521,7 +527,7 @@ async function request(path,opt){
 }
 const queryTxns=select=>api('run-query',{method:'POST',body:JSON.stringify({ActualQLquery:{table:'transactions',select}})});
 async function fetchAllTransactions(){
-  const base=['id','date','amount','account','transfer_id','is_parent','category'];
+  const base=['id','date','amount','account','transfer_id','is_parent','category','payee'];
   let d; try{ d=await queryTxns([...base,'payee.name']); }catch(e){ d=await queryTxns(base); }  // names are a nicety, the rest is not
   allTxns=(d||[]).filter(t=>t.date&&!t.is_parent);   // a split's children carry its amounts
   allTxns.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
@@ -543,7 +549,7 @@ async function loadAccounts(){
 // Balances are added up from the transactions already loaded, which is fast.
 // Afterwards each one is compared with the balance Actual itself reports.
 function computeBalances(){ const t=today(); bal={}; for(const a of liveAccounts) if(!a.closed) bal[a.name]=balanceAt(a.id,t); }
-let loadNo=0;
+let loadNo=0, settled=-1;   // settled: the load whose schedules have arrived too
 async function verifyBalances(){
   const bad=[], mine=loadNo;
   for(const a of liveAccounts.filter(a=>!a.closed)){
@@ -566,7 +572,7 @@ async function loadAll(){
     $('footer').textContent='v'+APP_VERSION+' · '+allTxns.length.toLocaleString('en-CA')+' transactions · Updated '+new Date().toLocaleString('en-CA',{dateStyle:'medium',timeStyle:'short'});
     // Optional extras: the page works without them
     const [b,s]=await Promise.allSettled([api('months/'+today().slice(0,7)),api('schedules')]);
-    monthBudget=b.status==='fulfilled'?b.value:null; schedules=s.status==='fulfilled'&&Array.isArray(s.value)?s.value:null;
+    monthBudget=b.status==='fulfilled'?b.value:null; schedules=s.status==='fulfilled'&&Array.isArray(s.value)?s.value:null; settled=loadNo;
     renderActiveTab(); verifyBalances();
   }catch(e){
     console.error(e);
@@ -907,7 +913,8 @@ function runway(a){
 }
 
 // ═══ Tab 3: Year ahead ═══
-function renderYear(){
+// Regular bills worked out here, for when the Pi service cannot be reached
+function regularBills(){
   const a=last12(), M=a.months.length, bills=[];
   for(const [g,G] of Object.entries(a.groups)) for(const [c,v] of Object.entries(G.cats)){
     const on=v.filter(x=>x>1); if(on.length<Math.max(3,M-2)) continue;
@@ -918,14 +925,107 @@ function renderYear(){
     if(sd/avg<=0.15&&(each.length<=on.length*1.2||vary<=0.05)) bills.push({n:c,g,a:on.slice(-3).reduce((s,x)=>s+x,0)/Math.min(3,on.length)});
   }
   bills.sort((x,y)=>y.a-x.a); const t=sum(bills.map(b=>b.a));
-  $('heroT').textContent=`${fmt(t)} a month is already spoken for`;
-  $('heroS').textContent='Regular bills found in your last 12 months, before groceries or anything else. The month-by-month forecast comes in a later release.';
-  $('heroX').innerHTML='';
-  $('tab-year').innerHTML=about('Looks 12 months ahead: bills you already know about, plus an estimate of everyday spending based on past months. Use it to plan big costs, like a car, before they happen. For now it shows your regular bills; the forecast is still being built.')
-    +`<section style="max-width:720px"><h2>Bills every month</h2>${how('Categories that cost about the same nearly every month, found in your own history. The amount is the average of the last 3 payments. Together they are the minimum you spend each month.')}
-    ${bills.map(b=>`<div class="row"><span><span class="t">${esc(b.n)}</span><small>${esc(b.g)}</small></span><b class="num">${fmt(b.a)}</b></div>`).join('')||'<p>No regular bills found yet.</p>'}</section>
-    <section><h2>Spending forecast</h2><div class="soon" style="margin-top:12px"><strong>Coming in version 2.2</strong><p>Expected spending for each of the next 12 months: known bills, one-off costs you plan, and an estimate for everything else, with how close past estimates were.</p></div></section>`;
+  return bills;
 }
+// The forecast is worked out by the service on the Pi. The page sends it the same income,
+// spending and savings that the other tabs show, always for every account.
+let fc={data:null,err:''}, fcAsked=-1, fcSeq=0, fcMonth=-1;
+function forecastInput(){
+  const t=today(), own=Object.keys(C.OB_ACCOUNTS), ob=new Set(own), payee={}, items=[];
+  for(const x of allTxns){
+    if(x.payee&&x['payee.name']) payee[x.payee]=x['payee.name'];
+    if(x.date<C.START||x.date>t||!ob.has(x.account)) continue;
+    const y=classify(x); if(y) items.push([x.date,y.k,y.g,y.c,x['payee.name']||(x.transfer_id?y.c:''),Math.round(y.a*100)/100]);
+  }
+  const sched=(schedules||[]).filter(s=>!s.completed&&s.next_date&&(!s.account||ob.has(s.account))).map(s=>{
+    const v=s.amount??s._amount, a=-(typeof v==='object'&&v?(v.num1+v.num2)/2:+v||0)/100, r=typeof s.date==='object'&&s.date||{};
+    return {n:s.name||payee[s.payee]||'Scheduled payment',p:payee[s.payee]||'',d:s.next_date,a,frequency:r.frequency,interval:r.interval};
+  }).filter(s=>s.a>0);
+  return {today:t,cash:sum(own.map(id=>balanceAt(id,t))),items,schedules:sched};
+}
+async function loadForecast(){
+  const n=++fcSeq; let r; fcAsked=loadNo;
+  try{ r={data:await svc('forecast',forecastInput()),err:''}; }
+  catch(e){ r={data:null,err:e.message==='Not found.'?'The service on the Pi is older than 2.2. Install the new one to see the forecast.':e.message}; }
+  if(n!==fcSeq) return; fc=r;        // a newer request is on its way
+  if(activeTab==='year') keepScroll();
+}
+const MF=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const ymName=(ym,y)=>MF[+ym.slice(5)-1]+(y?' '+ym.slice(0,4):'');
+const FC=[['planned','Planned','var(--brand)'],['seen','Seen before','#f2a600'],['everyday','Everyday spending','var(--axis)']];
+const YEAR_ABOUT='Looks 12 months ahead: bills you already know about, plus an estimate of everyday spending based on past months. Use it to plan big costs, like a car, before they happen. It always covers every account, whatever is picked at the top.';
+const billList=(bills,sub)=>`<h2>Bills every month</h2>${how('Payments that come at least once a month, planned in Actual or found in your own history, at their latest amount. Together they are the minimum you spend each month, before groceries or anything else.')}
+  ${sub}${bills.map(b=>`<div class="row"><span><span class="t">${esc(b.n)}</span><small>${esc([bills.filter(x=>x.n===b.n).length>1&&b.p,b.why||b.g].filter(Boolean).join(', '))}${b.each?`, ${fmt(b.each)} each`:''}${b.from?`, from ${ymName(b.from,1)}`:''}</small></span><b class="num">${fmt(b.a)}</b></div>`).join('')||'<p>No regular bills found yet.</p>'}`;
+function renderYear(){
+  if(svcOn&&fcAsked!==loadNo&&settled===loadNo) loadForecast();
+  const d=fc.data;
+  if(!d){
+    const bills=regularBills();
+    $('heroT').textContent=`${fmt(sum(bills.map(b=>b.a)))} a month is already spoken for`;
+    $('heroS').textContent='Regular bills found in your last 12 months, before groceries or anything else.'; $('heroX').innerHTML='';
+    $('tab-year').innerHTML=about(YEAR_ABOUT)+`<section style="max-width:720px">${billList(bills,'')}</section><section><h2>Spending forecast</h2><div class="soon" style="margin-top:12px" role="status">${svcOn&&!fc.err?'<strong>Working out the forecast…</strong>':`<strong>The forecast is not available</strong><p>${esc(fc.err||'It is worked out by the service on the Pi, which is not answering.')}</p>`}</div></section>`;
+    return;
+  }
+  const M=d.months, Y=sum(M.map(m=>m.total)), last=M[M.length-1], out=M.find(m=>m.cash<0), max=Math.max(...M.map(m=>m.total),1), left=d.income-d.save;
+  $('heroT').textContent=out?`At this pace, cash runs out in ${ymName(out.ym,1)}`:`Cash lasts through ${ymName(last.ym,1)}`;
+  $('heroS').textContent=`The forecast for ${ymName(M[0].ym,1)} to ${ymName(last.ym,1)}. Cash is what is in your bank accounts, less what you owe on cards. ${out?'Money in TFSAs and margin accounts is not counted.':''}`;
+  $('heroX').innerHTML=`<div class="stats num">${[['Income',d.income*12],['Spending',Y],['Moved to savings',d.save*12],['Cash at the end',last.cash]].map(([n,v])=>`<div class="s"><div>${n}</div><strong>${fmt(v)}</strong></div>`).join('')}</div>`;
+  const over=M.filter(m=>m.total>left), m=M[fcMonth], b=d.bills.slice().sort((p,q)=>q.a-p.a);
+  const rows=m?m.rows:M.flatMap(x=>x.rows.filter(r=>!r.monthly)), col=k=>FC.find(f=>f[0]===k)[2];
+  const row=(dt,k,n,why,a)=>`<div class="row num"><span class="muted" style="flex:none;width:58px">${dt}</span><i class="sw" style="background:${col(k)}"></i><span style="flex:1;min-width:0"><span class="t">${esc(n)}</span><small>${esc(why)}</small></span><b>${fmt(a)}</b></div>`;
+  const T=d.test, miss=T.length?sum(T.map(x=>Math.abs(x.forecast-x.spent)))/T.length:0, ref=T.filter(x=>x.refunds>0), tf=sum(T.map(x=>x.forecast)), ts=sum(T.map(x=>x.spent));
+  $('tab-year').innerHTML=about(YEAR_ABOUT)
+  +`<section><div class="headrow"><h2>Spending forecast by month</h2><button class="btn" data-act="fc:-1" aria-pressed="${!m}">Whole year</button></div>
+    ${how('Each bar is the expected spending for one month, in three parts. Planned is what is scheduled in Actual, plus costs you add below. Seen before is payments that repeat in your history, from every week to once a year, at their latest amount. Everyday spending is an estimate for everything else. Click a month to see what is in it.')}
+    <div class="key">${FC.map(f=>`<span><i class="sw" style="background:${f[2]}"></i>${f[1]}</span>`).join('')}</div>
+    <div class="fbars num">${M.map((x,i)=>`<button data-act="fc:${i}" aria-pressed="${i===fcMonth}" aria-label="${esc(`${ymName(x.ym,1)}, ${fmt(x.total)}`)}"${tip(`${ymName(x.ym,1)}: ${fmt(x.total)}\n${FC.map(f=>f[1]+' '+fmt(x[f[0]])).join('\n')}`)}><b>${fmtK(x.total)}</b><span class="st">${FC.slice().reverse().map(f=>x[f[0]]>0?`<i style="height:${x[f[0]]/max*170}px;background:${f[2]}"></i>`:'').join('')}</span><span>${MN[+x.ym.slice(5)-1]}</span></button>`).join('')}</div>
+    <p class="sub" style="margin-top:14px">${!over.length?`Every month costs less than the ${fmt(left)} that comes in after savings.`:over.length===M.length?`Every month costs more than the ${fmt(left)} that comes in after savings.`:`${plural(over.length,'month')} of ${M.length} cost${over.length===1?'s':''} more than the ${fmt(left)} that comes in after savings.`} Click a month to see what is in it.</p></section>
+  <div class="cols"><section><h2>${m?`What is in ${ymName(m.ym,1)}`:'Bigger costs that do not come every month'}</h2>
+    ${how(m?'Everything expected in this month. Dates come from the schedule in Actual, or from when the payment came before.':'Payments in the next 12 months that come less often than monthly, such as property tax and insurance, and one-time costs you add. Yearly bills are assumed to come on the same date as last time, at the same amount.')}
+    <p class="sub">${m?`${fmt(m.total)} in total. Cash at the end of the month: ${fmt(m.cash)}.`:`${fmt(sum(rows.map(r=>r.a)))} across the year.`}</p>
+    ${rows.map(r=>row(r.whole_month?MN[+r.d.slice(5,7)-1]:+r.d.slice(8)+' '+MN[+r.d.slice(5,7)-1],r.k,r.n,r.why,r.a)).join('')||'<p>None found.</p>'}
+    ${m?row('','everyday','Everyday spending','An estimate, see below',m.everyday):''}</section>
+  <section><h2>Cash month by month</h2>${how(`Starts with today's bank balances, less what you owe on cards, and what is still expected this month. Each month adds the usual income and takes off spending and the money you move to savings. Investments are not counted.`)}
+    <div class="scroll"><table class="plain"><thead><tr><th>Month</th><th>In</th><th>Spending</th><th>To savings</th><th>Cash at end</th></tr></thead><tbody>${M.map(x=>`<tr><th scope="row">${MN[+x.ym.slice(5)-1]} ${x.ym.slice(0,4)}</th><td>${fmt(d.income)}</td><td>${fmt(x.total)}</td><td>${fmt(d.save)}</td><td class="${x.cash<0?'neg':''}">${fmt(x.cash)}</td></tr>`).join('')}</tbody></table></div></section></div>
+  ${planSection(d)}
+  <div class="cols"><section>${billList(b,`<p class="sub">${fmt(sum(b.map(x=>x.a)))} a month.</p>`)}</section>
+  <section><h2>Everyday spending, about ${fmt(M[0].everyday)} a month</h2>${how('Everything that is not a repeating payment. Half of the estimate comes from the last 6 complete months and half from the last 12, so it follows changes without jumping. Single payments of $500 or more are averaged over the last 24 months as big costs with no fixed date, such as repairs, trips and electronics.')}
+    ${d.everyday.slice(0,8).map(x=>`<div class="row"><span class="t">${esc(x.c)}</span><b class="num">${fmt(x.a)}</b></div>`).join('')}
+    ${d.everyday.length>8?`<div class="row"><span class="t">${plural(d.everyday.length-8,'smaller category').replace('categorys','categories')}</span><b class="num">${fmt(sum(d.everyday.slice(8).map(x=>x.a)))}</b></div>`:''}
+    <div class="row"><span><span class="t">Big costs with no fixed date</span><small>Average of the last two years</small></span><b class="num">${fmt(d.irregular)}</b></div></section></div>
+  <section style="max-width:720px"><h2>${T.length?`The forecast is usually off by about ${fmt(miss)} a month`:'How close is the forecast?'}</h2>
+    ${how('Makes the same forecast for past months, using only what was known the day before each month began, and compares it with what you spent. A single month is often off, because repairs and trips do not come on a schedule. The total over several months is a better guide.')}
+    ${!T.length?'<p>This needs more than a year of history.</p>':`<p class="sub">Over these ${T.length} months together it said ${fmt(tf)}, and you spent ${fmt(ts)}.</p><div class="scroll"><table class="plain"><thead><tr><th>Month</th><th>Forecast</th><th>Spent</th><th>Difference</th></tr></thead><tbody>${T.map(x=>`<tr><th scope="row">${ymName(x.ym,1)}</th><td>${fmt(x.forecast)}</td><td>${fmt(x.spent)}</td><td>${sgn(x.spent-x.forecast)}</td></tr>`).join('')}</tbody></table></div>${ref.length?`<p class="small">Single refunds of $500 or more are left out of Spent here: ${ref.map(x=>`${fmt(x.refunds)} in ${ymName(x.ym)}`).join(', ')}.</p>`:''}`}</section>`;
+}
+const EVERY={once:'Once',month:'Every month from then',year:'Every year'};
+function planSection(d){
+  const P=d.plans||{}, L=P.costs||[], n0=d.months[0].ym;
+  return `<section><h2>Your plans</h2>${how('Add costs the history cannot know about, such as a car, a trip or new daycare fees, and see at once what they do to your cash. If your pay or savings will change, type the new monthly amount. Plans are kept on the Pi. They do not change anything in Actual.')}
+    <form id="planForm" class="tintbox" style="max-width:820px">
+    ${L.map((c,i)=>`<div class="row num"><span><span class="t">${esc(c.name)}</span><small>${c.every==='once'?ymName(c.month,1):`${EVERY[c.every].replace(' from then','')}, from ${ymName(c.month,1)}`}</small></span><b>${fmt(c.amount)}</b><button type="button" class="btn" data-act="plan:${i}" aria-label="Remove ${esc(c.name)}">Remove</button></div>`).join('')}
+    <div class="retgrid" style="margin-top:14px"><label>Cost<input name="name" maxlength="80" placeholder="Car down payment"></label><label>Amount<input name="amount" type="number" min="0.01" step="any" inputmode="decimal"></label><label>Month<input name="month" type="month" value="${n0}" pattern="20[0-9]{2}-[0-9]{2}" placeholder="${n0}"></label><label>How often<select name="every">${Object.entries(EVERY).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label></div>
+    <div class="retgrid" style="margin-top:14px"><label>Income a month<input name="income" type="number" min="0" step="any" inputmode="decimal" value="${masked?'':P.income??''}" placeholder="${masked?'':Math.round(d.income_est)+' (usual)'}"${masked?' disabled':''}></label><label>Moved to savings a month<input name="save" type="number" min="0" step="any" inputmode="decimal" value="${masked?'':P.save??''}" placeholder="${masked?'':Math.round(d.save_est)+' (usual)'}"${masked?' disabled':''}></label></div>
+    <p class="small">Leave income and savings empty to use the middle one of your last 6 months.</p><p class="small neg" id="planErr" role="alert"></p>
+    <div class="tools" style="margin-top:14px"><button class="btn pri"${masked?' disabled':''}>Save</button></div>${masked?'<p class="small">Press Show numbers to edit.</p>':''}</form></section>`;
+}
+async function savePlans(p){
+  try{ await svc('plans',p); await loadForecast(); }catch(x){ $('planErr').textContent=x.message; }
+}
+document.addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]')?.dataset.act; if(!a) return;
+  if(a.startsWith('fc:')){ const i=+a.slice(3); fcMonth=i===fcMonth?-1:i; keepScroll(); document.querySelector(`[data-act="${a}"]`)?.focus({preventScroll:true}); }
+  if(a.startsWith('plan:')){ const P=fc.data.plans; savePlans({...P,costs:P.costs.filter((_,i)=>i!==+a.slice(5))}); }
+});
+document.addEventListener('submit',e=>{
+  if(e.target.id!=='planForm') return; e.preventDefault();
+  const f=e.target.elements, P=fc.data.plans||{}, p={costs:[...(P.costs||[])]};
+  if(f.name.value.trim()||f.amount.value){
+    if(!f.name.value.trim()||!(+f.amount.value>0)||!/^20\d\d-\d\d$/.test(f.month.value)){ $('planErr').textContent='A cost needs a name, an amount and a month, like 2027-05.'; return; }
+    p.costs.push({name:f.name.value.trim(),amount:+f.amount.value,month:f.month.value,every:f.every.value});
+  }
+  for(const k of ['income','save']) if(f[k].value!=='') p[k]=+f[k].value;
+  savePlans(p);
+});
 
 // ═══ Tab 4: Income v expense ═══
 function renderIE(){
@@ -1094,7 +1194,7 @@ function renderActiveTab(){
   hideTip();
   if(activeTab==='overview'||activeTab==='ie'||activeTab==='networth'){ const r=getDateRange(); $('heroT').textContent=day(r.start)+' to '+day(r.end); $('heroS').textContent=r.note; }
   RENDER[activeTab]();
-  if(selectedAccountIds) $('heroS').textContent+=' Only the accounts you picked are counted.';
+  if(selectedAccountIds&&activeTab!=='year') $('heroS').textContent+=' Only the accounts you picked are counted.';
 }
 function goTab(k){ if(!RENDER[k]) k='home'; if(k!==activeTab){ activeTab=k; renderActiveTab(); scrollTo(0,0); } }
 addEventListener('hashchange',()=>location.hash.startsWith('#upload=')?openSent(location.hash):goTab(location.hash.slice(1)));
