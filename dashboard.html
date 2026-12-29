@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.1.3 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.1.4 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -221,6 +221,8 @@
   .impmsg.bad{background:var(--note);border:1px solid var(--note-line)}
   .impitem{border-bottom:1px solid var(--border);padding:6px 0 14px;display:flex;flex-direction:column;gap:6px}
   .picker{display:flex;flex-direction:column;gap:10px;background:var(--tint);border-radius:8px;padding:14px 16px}
+  .chosen{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:18px}
+  .impitem .who{font-size:18px}
   .likely{display:flex;flex-wrap:wrap;gap:10px}
   .picker button{min-height:48px;padding:8px 16px;border:1px solid var(--axis);border-radius:6px;background:var(--bg);color:var(--text);font-size:18px;text-align:left;cursor:pointer}
   .picker button:hover,.picker button:focus-visible{border-color:var(--brand);outline:2px solid var(--brand)}
@@ -426,7 +428,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.1.3';
+const APP_VERSION='2.1.4';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1363,7 +1365,8 @@ const words=t=>t.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w&&!/^(ending|accou
 function likely(i){
   const w=words(i.label); if(!w.length) return [];
   const L=imp.plan.accounts.map(a=>({a,n:w.filter(x=>words(a.name).includes(x)).length}));
-  return L.filter(x=>x.n===w.length).map(x=>x.a).slice(0,4);
+  const all=L.filter(x=>x.n===w.length).map(x=>x.a), f=firstName(i), own=all.filter(a=>f&&words(a.name).includes(f));
+  return (own.length?own:all).slice(0,4);
 }
 function matches(i,q){
   const w=q.toLowerCase().split(/\s+/).filter(Boolean), off=i.type==='statement';
@@ -1385,23 +1388,33 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='ArrowUp'&&at>=0){ e.preventDefault(); (B[at-1]||box.previousElementSibling).focus(); }
   else if(e.key==='Enter'&&find&&e.target.value.trim()&&B.length===1) B[0].click();
 });
-function impItem(i){
-  const first=imp.plan.items.find(x=>x.key===i.key)===i, open=!i.account||imp.relink.has(i.key);
-  const pick=open?(first?picker(i):'<span class="s2">Uses the account you choose for this one above.</span>')
-    :`<span>${esc(i.account.name)}</span>${first?` <button class="acct-action" data-act="relink:${esc(i.key)}">Change</button>`:''}`;
+// Warn when the statement is in one person's name and the account carries another's
+const firstName=i=>words(i.holder||'')[0]||'';
+function wrongPerson(i){
+  const f=firstName(i); if(!f||!i.account) return '';
+  const has=n=>words(n).includes(f);
+  return !has(i.account.name)&&imp.plan.accounts.some(a=>has(a.name))?`This statement is in ${i.holder}'s name, but the account you chose is ${i.account.name}. Check that this is right.`:'';
+}
+const stepText=i=>!i.account?'':i.newer?`Actual was already updated on ${day(i.newer)}, so its balance stays as it is. The statement is kept for the Investments tab.`
+  :i.adjust?`Actual shows ${cents(i.was)} on that day, so an adjustment of <b>${signed(i.adjust)}</b> is added.`:'Actual already matches.';
+// One block per account, however many statements were uploaded for it
+function impGroup(L){
+  const i=L[0], z=L[L.length-1], n=L.length;
+  const pick=!i.account||imp.relink.has(i.key)?picker(i):`<div class="chosen"><span>${esc(i.account.name)}</span><button class="btn" data-act="relink:${esc(i.key)}">Change</button></div>`;
   let what='';
-  if(i.type==='bank'){
-    what=!i.account?`${plural(i.count,'transaction')}, ${day(i.from)} to ${day(i.to)}.`
+  if(i.type==='bank') what=L.map(i=>`<div>${!i.account?`${plural(i.count,'transaction')}, ${day(i.from)} to ${day(i.to)}.`
       :`<b>${i.new.length?plural(i.new.length,'new transaction'):'Nothing new'}</b>${i.skipped?`, ${i.skipped} already in Actual`:''}. ${day(i.from)} to ${day(i.to)}.`
       +(i.new.length?`<details class="how"><summary>See the new transactions</summary><div class="scroll" style="max-height:320px;overflow:auto"><table class="plain num"><tbody>${i.new.map(t=>`<tr><th scope="row">${day(t.date)}</th><td style="text-align:left;white-space:normal">${esc(t.payee_name||t.notes||'')}</td><td class="${t.amount<0?'neg':''}">${cents(t.amount)}</td></tr>`).join('')}</tbody></table></div></details>`:'')
-      +(i.bank_says?`<p class="small neg">The bank says the balance on ${day(i.bank_says.date)} was ${cents(i.bank_says.amount)}. Actual would show ${cents(i.bank_says.actual)}. Some transactions may be missing or doubled.</p>`:'');
-  }else{
-    what=`Statement for ${day(i.start)} to ${day(i.end)}, closing at <b>${fmt(i.close)}</b>.`;
-    if(i.account) what+=i.newer?` Actual was already updated on ${day(i.newer)}, so its balance stays as it is. The statement is kept for the Investments tab.`
-      :i.adjust?` Actual shows ${cents(i.was)} on that day, so an adjustment of <b>${signed(i.adjust)}</b> is added.`:' Actual already matches.';
-    if(i.replaces) what+=' You uploaded this statement before; the new copy replaces it.';
+      +(i.bank_says?`<p class="small neg">The bank says the balance on ${day(i.bank_says.date)} was ${cents(i.bank_says.amount)}. Actual would show ${cents(i.bank_says.actual)}. Some transactions may be missing or doubled.</p>`:'')}</div>`).join('');
+  else{
+    const again=L.filter(i=>i.replaces).length;
+    what=(n===1?`Statement for ${day(z.start)} to ${day(z.end)}, closing at <b>${fmt(z.close)}</b>. ${stepText(z)}`
+      :`<b>${n} statements</b>, ${day(L.reduce((m,x)=>x.start<m?x.start:m,i.start))} to ${day(z.end)}. The last one closes at <b>${fmt(z.close)}</b>. ${stepText(z)}
+       <details class="how"><summary>See each statement</summary><div>${L.map(x=>`<p style="margin:0 0 10px"><b>${day(x.start)} to ${day(x.end)}</b>, closing at ${fmt(x.close)}. ${stepText(x)} <span class="s2" style="overflow-wrap:anywhere">${esc(x.file)}</span></p>`).join('')}</div></details>`)
+      +(again?` ${again===n?(n===1?'You uploaded this statement before; the new copy replaces it.':'You uploaded these before; the new copies replace them.'):`You uploaded ${again} of these before; the new copies replace them.`}`:'');
   }
-  return `<div class="impitem"><div class="headrow"><b>${esc(i.label)}</b><span class="s2" style="overflow-wrap:anywhere">${esc(i.file)}</span></div><div>${pick}</div><div class="num">${what}</div>${i.warnings.map(w=>`<p class="small neg">${esc(w)}</p>`).join('')}</div>`;
+  const warn=[wrongPerson(i),...new Set(L.flatMap(x=>x.warnings))].filter(Boolean);
+  return `<div class="impitem"><div class="headrow"><b class="who">${i.holder?esc(i.holder)+', ':''}${esc(i.label)}</b>${n===1?`<span class="s2" style="overflow-wrap:anywhere">${esc(i.file)}</span>`:''}</div>${warn.map(w=>`<p class="impmsg bad" role="alert">${esc(w)}</p>`).join('')}${pick}<div class="num">${what}</div></div>`;
 }
 function impSummary(s){
   if(s.kind==='bank') return `${esc(s.account)}: ${s.new} added${s.matched?`, ${s.matched} matched to transactions already there`:''}${s.skipped?`, ${s.skipped} skipped as already there`:''}${s.missing?`, <span class="neg">${s.missing} not accepted by Actual</span>`:''}`;
@@ -1417,7 +1430,7 @@ function drawImport(){
   ${imp.failed.length?`<div class="impmsg bad"><b>Not read</b>${imp.failed.map(([n,m])=>`<div>${esc(n)}: ${esc(m)}</div>`).join('')}</div>`:''}
   ${imp.busy?`<p class="impmsg" role="status">${esc(imp.busy)}</p>`:''}
   ${p?`<h3>What will change</h3><p class="small" style="margin-top:0">Nothing is written to Actual until you press Apply.</p>
-   ${p.items.map(impItem).join('')}
+   ${Object.values(p.items.reduce((g,i)=>((g[i.key]??=[]).push(i),g),{})).map(impGroup).join('')}
    ${p.totals.length?`<div class="scroll"><table class="plain num" style="margin-top:12px"><thead><tr><th>Balance in Actual</th><th>Now</th><th>After</th></tr></thead><tbody>${p.totals.map(t=>`<tr><th scope="row">${esc(t.name)}</th><td>${cents(t.before)}</td><td style="font-weight:${t.after!==t.before?700:400}">${cents(t.after)}</td></tr>`).join('')}</tbody></table></div>`:''}
    <div class="tools" style="margin-top:16px"><button class="btn pri" data-act="apply"${p.ready&&work&&!imp.busy?'':' disabled'}>Apply</button><button class="btn" data-act="clear"${B}>Clear</button></div>
    ${!p.ready?'<p class="small">Choose an account for every statement or bank file first. The choice is remembered for next time.</p>':!work?'<p class="small">Everything in these files is already in Actual.</p>':''}`:''}

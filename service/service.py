@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pushkar Purohit - AGPL-3.0
 """
-Dashboard service v2.1.2 - statement uploads for the finance dashboard.
+Dashboard service v2.1.4 - statement uploads for the finance dashboard.
 
   upload  -> read the file, keep only the figures (the file itself is not stored)
   preview -> say exactly what would change in Actual; nothing is written
@@ -41,7 +41,7 @@ import requests
 
 import statements
 
-VERSION = "2.1.2"
+VERSION = "2.1.4"
 API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:5007/v1")
 API_KEY = os.environ.get("ACTUAL_API_KEY", "")
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -231,7 +231,7 @@ def upload_one(name, data):
         parts = read_bank(data)
     else:
         try:
-            parts = [{"type": "statement", "key": s["key"], "label": s["label"], "suggest": None, "statement": s}
+            parts = [{"type": "statement", "key": s["key"], "label": s["label"], "holder": s.pop("holder"), "suggest": None, "statement": s}
                      for s in statements.parse(data)]
         except statements.StatementError as e:
             raise Problem(str(e))
@@ -293,7 +293,7 @@ def make_plan(ids, chosen):
     items = []
     for p in parts:
         a = target[p["key"]]
-        it = {"key": p["key"], "type": p["type"], "file": p["file"], "label": p["label"],
+        it = {"key": p["key"], "type": p["type"], "file": p["file"], "label": p["label"], "holder": p.get("holder", ""),
               "account": a and {"id": a["id"], "name": a["name"]}, "warnings": []}
         items.append(it)
         if p["type"] == "statement":
@@ -307,6 +307,13 @@ def make_plan(ids, chosen):
             if not a.get("offbudget"):
                 it["warnings"].append("This account is on budget, so an adjustment would change your budget. Check that it is the right one.")
             aid, close = a["id"], round(s["close"] * 100)
+            # Two broker accounts on one Actual account: almost always the wrong choice
+            other = next((q["label"] for q in parts if q["type"] == "statement" and q["key"] != p["key"]
+                          and target[q["key"]] and target[q["key"]]["id"] == aid), None) or next(
+                (o["label"] for o in stored if o["key"] not in target and o["account"] == aid), None)
+            if other:
+                it["warnings"].append(f"{other} is also linked to {a['name']}. Two statements for different accounts would "
+                                      "overwrite each other's balance. Check which one belongs there.")
             later = [t for t in rows[aid] if t["date"] > s["end"]]
             hand = max((t["date"] for t in later if not t.get("transfer_id")), default=None)
             at_end = now[aid] - sum(t["amount"] for t in later if t["date"] <= today)

@@ -3,7 +3,7 @@
 Reads Questrade monthly PDF statements and IBKR activity statements (PDF or CSV).
 
 parse(name, data) returns a list of statements, one per account:
-  key, broker, last4, label, start, end, open, close, deposits, withdrawals,
+  key, broker, last4, label, holder, start, end, open, close, deposits, withdrawals,
   dividends, interest, tax, fees, cash, usd_effect, holdings, warnings
 Amounts are Canadian dollars as floats; withdrawals is a positive number.
 
@@ -99,6 +99,12 @@ def _row(block, label):
 HOLD_Q = re.compile(r"^\s*([A-Z][A-Z0-9.\-]{0,11})\s{2,}(\S.*?)\s+(?:BK|HMVD?|ND)\s+(-?[\d(].*)$")
 
 
+def person(name):
+    """'ALEX B SMITH' or 'Alex B Smith' as 'Alex B Smith'; '' if it does not look like a name."""
+    name = re.sub(r"\s+", " ", name or "").strip()
+    return name.title()[:60] if re.fullmatch(r"[^\W\d_][^\d_:$]{2,60}", name) else ""
+
+
 def questrade(text):
     m = re.search(r"Current month:\s*([A-Z][a-z]+ \d{1,2}, \d{4})", text)
     acct = re.search(r"Account #:\s*(\d{6,12})", text)
@@ -165,9 +171,12 @@ def questrade(text):
         elif len(v) == 4 and abs(v[2] * pfx - v[3]) < 1:      # USD only
             usd_before += v[2]
     key, last4 = account_key("Questrade", acct.group(1))
+    # The holder is printed beside the help line's phone number on the first page
+    who = re.search(r"Call us at [\d.\-]+[ ]{3,}(\S[^\n]*?)(?:[ ]{3,}|[ ]*$)", text, re.M)
     kind = re.search(r"\b(TFSA|RRSP|FHSA|RESP|LIRA|RRIF|Margin)\b", text)
     return [finish({
         "key": key, "broker": "Questrade", "last4": last4, "label": f"Questrade {kind.group(1) if kind else 'account'} ending {last4}",
+        "holder": person(who.group(1)) if who else "",
         "start": end.replace(day=1).isoformat(), "end": end.isoformat(),
         "open": opn, "close": close, "deposits": dep, "withdrawals": wd,
         "dividends": dividends, "interest": interest, "tax": tax, "fees": fees, "cash": cash,
@@ -184,7 +193,7 @@ def _ib_dates(s):
     return p[0], p[-1]
 
 
-def _ib_build(number, alias, base, start, end, nav, cash, holdings, usd):
+def _ib_build(number, alias, holder, base, start, end, nav, cash, holdings, usd):
     if base != "CAD":
         raise StatementError(f"This IBKR statement is in {base or 'an unknown currency'}. Only statements in Canadian dollars work.")
     if "Starting Value" not in nav or "Ending Value" not in nav:
@@ -197,7 +206,7 @@ def _ib_build(number, alias, base, start, end, nav, cash, holdings, usd):
                                        "Position Transfers", "Internal Transfers")]
     key, last4 = account_key("IBKR", number)
     return finish({
-        "key": key, "broker": "IBKR", "last4": last4, "label": f"IBKR {alias or 'account'} ending {last4}",
+        "key": key, "broker": "IBKR", "last4": last4, "label": f"IBKR {alias or 'account'} ending {last4}", "holder": person(holder),
         "start": start, "end": end, "open": opn, "close": close,
         # one net figure when IBKR gives only that
         "deposits": sum(v for v in moved if v > 0), "withdrawals": -sum(v for v in moved if v < 0),
@@ -231,7 +240,7 @@ def ibkr_pdf(text):
         m = re.search(r"^\s*Total Forex\s+(.*)$", part, re.M)
         fxr = cells(m.group(1)) if m else []
         usd = fxr[0] if fxr else 0.0
-        out.append(_ib_build(get("Account"), get("Account Alias"), get("Base Currency"), start, end, nav, cash,
+        out.append(_ib_build(get("Account"), get("Account Alias"), get("Name"), get("Base Currency"), start, end, nav, cash,
                              _ib_pdf_holdings(part), usd))
     if not out:
         raise StatementError("This looks like an IBKR file, but not an activity statement.")
@@ -316,7 +325,7 @@ def ibkr_csv(text):
                                      "Base Currency Exchange Rate, or upload the PDF instead.")
             p["value"], p["cost"] = round(p["value"] * rate, 2), round(p["cost"] * rate, 2)
             p["name"] = a["names"].get(p["symbol"], p["symbol"])[:60]
-        out.append(_ib_build(a["info"].get("Account", ""), a["info"].get("Account Alias", ""),
+        out.append(_ib_build(a["info"].get("Account", ""), a["info"].get("Account Alias", ""), a["info"].get("Name", ""),
                              a["info"].get("Base Currency", ""), start, end, a["nav"], a["cash"], a["pos"], a["usd"]))
     if not out:
         raise StatementError("This CSV is not an IBKR activity statement.")
