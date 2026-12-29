@@ -1,4 +1,4 @@
-<!-- actual-budget-dashboard v2.1.4 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
+<!-- actual-budget-dashboard v2.1.5 - Copyright (C) 2026 Pushkar Purohit - AGPL-3.0 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -428,7 +428,7 @@ const C = {
 <div id="tip" role="tooltip"></div>
 
 <script>
-const APP_VERSION='2.1.4';
+const APP_VERSION='2.1.5';
 const hdrs={'x-api-key':C.KEY,'Content-Type':'application/json'};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -659,18 +659,37 @@ function netWorthAt(date){
 }
 const partName=k=>({cash:C.TIER_LABELS.t1,margin:C.TIER_LABELS.t2,tfsa:C.TIER_LABELS.t3,ret:'Retirement',home:'Home equity'}[k]);
 
+// Days on which an account's real value is known: balance updates in Actual, and both ends of each statement
+function knownValues(id){
+  const at={}; for(const t of txnsByAcct[id]||[]) if(!t.transfer_id) at[t.date]=balanceAt(id,t.date);
+  const S=svcData.statements.filter(s=>s.account===id);
+  for(const s of S) at[addDays(s.start,-1)]=s.open;
+  for(const s of S) at[s.end]=s.close;
+  return Object.entries(at).map(([d,v])=>({d,v})).sort((a,b)=>a.d<b.d?-1:1);
+}
 // How one investment account changed: money put in, and real growth.
+// Growth is measured only between days on which the value is known. An account that had
+// not been updated for a while before the period starts counting at its first update, so
+// that years of old growth do not land in one month; that part is kept apart as "late".
 // Growth % weighs each deposit by how long it was invested (modified Dietz).
 function growthOf(id,start,end){
-  const open=balanceAt(id,addDays(start,-1)), close=balanceAt(id,end), days=(D(end)-D(start))/864e5+1;
-  let put=0, added=0, weighted=0; const tx=txnsByAcct[id]||[];
-  for(const t of tx){
-    if(t.date<start) continue; if(t.date>end) break;
-    const a=t.amount/100, w=((D(end)-D(t.date))/864e5+0.5)/days;
-    if(t.transfer_id){ put+=a; weighted+=a*w; }
-    else if(t===tx[0]||/^starting balance$/i.test(t['payee.name']||'')){ added+=a; weighted+=a*w; }   // first time the account appears
-  }
-  return {id,open,close,put,added,growth:close-open-put-added,base:open+weighted,last:valuedOn(id,end)};
+  const s0=addDays(start,-1), open=balanceAt(id,s0), close=balanceAt(id,end), tx=txnsByAcct[id]||[], span=(a,b)=>(D(b)-D(a))/864e5;
+  let put=0, added=0; const flows=[];
+  tx.forEach((t,i)=>{
+    if(t.date>end) return; const a=t.amount/100, isNew=!t.transfer_id&&(i===0||/^starting balance$/i.test(t['payee.name']||''));
+    if(!t.transfer_id&&!isNew) return;
+    flows.push({d:t.date,a}); if(t.date>=start) isNew?added+=a:put+=a;
+  });
+  const moved=(a,b)=>sum(flows.filter(f=>f.d>a&&f.d<=b).map(f=>f.a));
+  const K=knownValues(id).filter(k=>k.d<=end), before=K.filter(k=>k.d<=s0).at(-1), last=K.at(-1);
+  let from=null, v0=0;
+  if(tx.length&&tx[0].date>s0) from=s0;                                                   // opened during the period
+  else if(before&&span(before.d,s0)<=STALE_DAYS){ from=s0; v0=before.v+moved(before.d,s0); }
+  else { const first=K.find(k=>k.d>s0); if(first){ from=first.d; v0=first.v; } }
+  const ok=from!==null&&last&&last.d>from, to=ok?last.d:null, growth=ok?last.v-v0-moved(from,to):0;
+  const base=ok?v0+sum(flows.filter(f=>f.d>from&&f.d<=to).map(f=>f.a*(span(f.d,to)+0.5)/span(from,to))):0;
+  return {id,open,close,put,added,growth,late:close-open-put-added-growth,base,from:ok?addDays(from,1):null,to,
+    part:!ok||span(s0,from)>7||span(to,end)>STALE_DAYS,now:balanceAt(id,today()),last:valuedOn(id)};
 }
 // When the account's value was last known: a statement, or a balance update in Actual.
 // Money moved in or out does not count, because it says nothing about prices.
@@ -681,8 +700,8 @@ function valuedOn(id,end=today()){
 }
 function investments(start,end){
   const rows=idsFor(['t2','t3','ret']).map(id=>({...growthOf(id,start,end),n:accName(id),role:roleOf(id),shut:!!liveAccounts.find(a=>a.id===id)?.closed}))
-    .filter(r=>Math.abs(r.open)+Math.abs(r.close)+Math.abs(r.put)>1).sort((a,b)=>b.close-a.close);
-  const t={}; for(const k of ['open','close','put','added','growth','base']) t[k]=sum(rows.map(r=>r[k]));
+    .filter(r=>Math.abs(r.open)+Math.abs(r.close)+Math.abs(r.put)+Math.abs(r.now)>1).sort((a,b)=>b.now-a.now);
+  const t={}; for(const k of ['open','close','put','added','growth','base','late','now']) t[k]=sum(rows.map(r=>r[k]));
   t.rate=t.base>1?t.growth/t.base:null;
   return {rows,t};
 }
@@ -727,12 +746,12 @@ function homeWhy(w){
   const o=netWorthAt(addDays(start,-1)), up=w.nw-o.nw, inv=investments(start,end).t;
   const role=(r)=>sum(idsFor([r]).map(id=>balanceAt(id,end)-balanceAt(id,addDays(start,-1))));
   let newCash=0; for(const id of idsFor(['t1'])) newCash+=growthOf(id,start,end).added;
-  const mort=role('mortgage'), house=role('home'), added=inv.added+newCash, earned=up-inv.growth-mort-house-added;
+  const mort=role('mortgage'), house=role('home'), added=inv.added+newCash, earned=up-inv.growth-mort-house-added-inv.late;
   const L=[[inv.growth>=0?'Investments grew':'Investments fell',inv.growth],[mort>=0?'Mortgage paid down':'Mortgage went up',mort],['Home value updated',house],
-    ['Accounts added to Actual',added],[earned>=0?'Earned more than you spent':'Spent more than you earned',earned]].filter(x=>Math.abs(x[1])>=1).sort((x,y)=>y[1]-x[1]);
+    ['Accounts added to Actual',added],['Old investment balances brought up to date',inv.late],[earned>=0?'Earned more than you spent':'Spent more than you earned',earned]].filter(x=>Math.abs(x[1])>=1).sort((x,y)=>y[1]-x[1]);
   const m=Math.max(...L.map(x=>Math.abs(x[1])),1);
   return `<section><h2>Net worth ${up>=0?(short?'has gone up':'is up on a year ago'):'is down '+(short?'':'on a year ago')}</h2>
-    ${how('Net worth is everything you own (bank accounts, investments, home value) minus everything you owe (mortgage, credit cards). If it keeps rising, you are getting richer overall, even in months when the bank balance falls. The bars split the change into its causes and add up to the total. Mortgage payments count as spending, so paying down the mortgage shows separately as a plus.')}
+    ${how('Net worth is everything you own (bank accounts, investments, home value) minus everything you owe (mortgage, credit cards). If it keeps rising, you are getting richer overall, even in months when the bank balance falls. The bars split the change into its causes and add up to the total. If an investment balance had not been updated for a long time, its first update is shown apart, because that growth happened earlier. Mortgage payments count as spending, so paying down the mortgage shows separately as a plus.')}
     <p class="sub">${fmt(w.nw)} today, ${fmt(Math.abs(up))} ${up>=0?'more':'less'} than ${short?'on '+day(start):'a year ago'}. This is why.</p>
     ${L.map(([t,v])=>`<div style="padding:11px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${t}</span><span class="t">${sgn(v)}</span></div><div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;${v<0?'background:var(--neg)':''}"></div></div>`).join('')}</section>`;
 }
@@ -740,14 +759,14 @@ function homeInvest(){
   const end=today(), f=firstDate(); let start=addDays(end,-364); if(start<f) start=f;
   const {rows,t}=investments(start,end); if(!rows.length) return '';
   const by=[['t2','margin'],['t3','tfsa'],['ret','ret']].map(([r,k])=>{ const x=rows.filter(q=>q.role===r); return {n:partName(k),c:sum(x.map(q=>q.close)),p:sum(x.map(q=>q.put)),g:sum(x.map(q=>q.growth)),any:x.length}; }).filter(x=>x.any);
-  const old=rows.filter(r=>r.close>1&&stale(r.last));
+  const old=rows.filter(r=>r.close>1&&stale(r.last)), part=rows.filter(r=>!r.shut&&r.part).length;
   return `<section><h2>Your investments ${t.growth>=0?'grew':'fell'} ${t.rate===null?'':pct1(Math.abs(t.rate))}</h2>
     ${how(`Only real growth counts here: price changes and dividends. Money you moved into the accounts yourself is left out. Compare it with inflation (${pct1(inflation())} assumed): above inflation means your money buys more than it did a year ago.`)}
     <p class="sub">Growth only, over the last 12 months. Money you put in is shown separately.</p>
     <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Now</th><th>You put in</th><th>Growth</th></tr></thead><tbody>
     ${by.map(x=>`<tr><th scope="row">${esc(x.n)}</th><td>${fmt(x.c)}</td><td>${fmt(x.p)}</td><td class="${x.g<0?'neg':''}">${sgn(x.g)}</td></tr>`).join('')}
     <tr class="strong"><th scope="row">All</th><td>${fmt(t.close)}</td><td>${fmt(t.put)}</td><td class="${t.growth<0?'neg':''}">${sgn(t.growth)}</td></tr></tbody></table></div>
-    ${old.length?`<p class="small">${old.length===1?esc(old[0].n)+' was':plural(old.length,'account')+' were'} last updated more than ${STALE_DAYS} days ago, so growth may be out of date.</p>`:''}</section>`;
+    ${old.length?`<p class="small">${old.length===1?esc(old[0].n)+' was':plural(old.length,'account')+' were'} last updated more than ${STALE_DAYS} days ago, so growth may be out of date.</p>`:''}${part?`<p class="small">${plural(part,'account')} could only be measured for part of this time. The Investments tab shows the dates.</p>`:''}</section>`;
 }
 function homeGap(gap,save,cash){
   const drop=gap+save; if(drop<=0) return '';
@@ -966,21 +985,22 @@ function renderNetworth(){
 
 // ═══ Tab 6: Investments ═══
 // Closed accounts are not listed, but money moved out of them and their growth are part of the total
-const shutRow=L=>{ const s=k=>sum(L.map(x=>x[k])), put=s('put')+s('added'), g=s('growth'); return !L.length||Math.abs(s('close'))+Math.abs(put)+Math.abs(g)<1?'':`<tr><th scope="row" style="font-weight:400">Accounts since closed</th><td>${fmt(s('close'))}</td><td>${fmt(put)}</td><td class="${g<-0.5?'neg':''}">${sgn(g)}</td><td>–</td><td>–</td></tr>`; };
+const shutRow=L=>{ const s=k=>sum(L.map(x=>x[k])), put=s('put')+s('added'), g=s('growth'); return !L.length||Math.abs(put)+Math.abs(g)<1?'':`<tr><th scope="row" style="font-weight:400">Accounts since closed</th><td>${fmt(s('now'))}</td><td>–</td><td>${fmt(put)}</td><td class="${g<-0.5?'neg':''}">${sgn(g)}</td><td>–</td></tr>`; };
 function renderInvestments(){
   const r=getDateRange(), t=today(), end=r.end>t?t:r.end, {rows,t:T}=investments(r.start,end), yrs=((D(end)-D(r.start))/864e5+1)/365.25, infl=(1+inflation())**yrs-1, real=T.rate===null?null:(1+T.rate)/(1+infl)-1;
+  const live=rows.filter(x=>!x.shut), part=live.filter(x=>x.part).length;
   $('heroT').textContent=!rows.length?'No investment accounts to show':real===null?'Not enough history for this period':`${real>=0?'+':''}${pct1(real)} growth after inflation`;
-  $('heroS').textContent=rows.length?`${day(r.start)} to ${day(end)}. You have ${fmt(T.close)} invested. Money you put in does not count as growth.`:selectedAccountIds?'None of the accounts you picked is an investment account.':'Mark your investment accounts under Settings.';
+  $('heroS').textContent=rows.length?`${day(r.start)} to ${day(end)}. You have ${fmt(T.now)} invested today. Money you put in does not count as growth.${part?` ${plural(part,'account')} could only be measured for part of this time.`:''}`:selectedAccountIds?'None of the accounts you picked is an investment account.':'Mark your investment accounts under Settings.';
   $('heroX').innerHTML=!rows.length?'':`<div class="stats num"><div class="s"><div>Growth before inflation</div><strong>${T.rate===null?'–':pct1(T.rate)}</strong></div><div class="s"><div>Inflation over the same time</div><strong>${pct1(infl)}</strong><div>${pct1(inflation())} a year assumed</div></div><div class="s"><div>Growth in dollars</div><strong>${sgn(T.growth)}</strong></div><div class="s"><div>${T.put>=0?'You put in':'You took out'}</div><strong>${fmt(Math.abs(T.put))}</strong></div></div>`;
-  const W=[['You had',T.open],[T.put>=0?'You put in':'You took out',T.put],['Accounts added to Actual',T.added],['Growth (prices and dividends)',T.growth],['You have now',T.close]].filter((x,i)=>i===0||i===4||Math.abs(x[1])>=1), m=Math.max(...W.map(x=>Math.abs(x[1])),1);
+  const W=[['You had on '+day(addDays(r.start,-1)),T.open],[T.put>=0?'You put in':'You took out',T.put],['Accounts added to Actual',T.added],['Old balances brought up to date',T.late],['Growth (prices and dividends)',T.growth],[end===t?'You have now':'You had on '+day(end),T.close]].filter((x,i,A)=>i===0||i===A.length-1||Math.abs(x[1])>=1), m=Math.max(...W.map(x=>Math.abs(x[1])),1);
   $('tab-investments').innerHTML=about('Answers whether your investments are really growing, not just going up because you added money. The first two sections use the balances in Actual. The rest comes from the statements you upload.')
-  +(!rows.length?'':`<section style="max-width:720px"><h2>Why the total changed</h2>${how('Splits the change over the period picked at the top into money you moved in or out, and growth. Only growth is real gain. An account that was first added to Actual during the period is shown on its own line, because that money was already yours.')}
+  +(!rows.length?'':`<section style="max-width:720px"><h2>Why the total changed</h2>${how('Splits the change over the period picked at the top into money you moved in or out, and growth. Only growth is real gain. An account that was first added to Actual during the period is shown on its own line, because that money was already yours. Old balances brought up to date is growth from before it could be measured: the account had not been updated for a while, so nobody can say how much of it belongs to this period.')}
     ${W.map(([n,v],i)=>`<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div class="headrow num" style="flex-wrap:nowrap"><span class="t">${n}</span><span class="t">${i&&i<W.length-1?sgn(v):fmt(v)}</span></div><div class="hbar" style="margin-top:8px;width:${Math.abs(v)/m*100}%;background:${v<0?'var(--neg)':i&&i<W.length-1?'var(--brand)':'var(--axis)'}"></div></div>`).join('')}</section>
-  <section><h2>Every account</h2>${how(`Each account with its value now, money put in during the period, and growth. The growth rate counts each deposit only from the day it arrived. Prices as of is the date of the newest statement, or of the last balance update in Actual, not the day you uploaded it. Money moved in or out after that date is added to the value, but price changes since then are not known yet. Orange means more than ${STALE_DAYS} days ago, so upload a newer statement. Accounts you have closed are not listed. If they were open during the period, one line shows what moved out of them and how they grew, so that the total is right.`)}
-    <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value</th><th>Net put in</th><th>Growth</th><th>Growth rate</th><th>Prices as of</th></tr></thead><tbody>
-    ${rows.filter(x=>!x.shut).map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.close)}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${sgn(x.growth)}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td><td class="${x.close>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td></tr>`).join('')}
+  <section><h2>Every account</h2>${how(`Value is what the account is worth today, whatever period you pick. Prices as of is the date of its newest statement, or of the last balance update in Actual, not the day you uploaded it. Orange means more than ${STALE_DAYS} days ago, so upload a newer statement. Put in and growth cover the period picked at the top. If an account was not up to date for all of that time, the dates it could be measured for are shown under its growth. The growth rate counts each deposit only from the day it arrived. Accounts you have closed are not listed; one line keeps their part of the total.`)}
+    <div class="scroll"><table class="plain"><thead><tr><th>Account</th><th>Value today</th><th>Prices as of</th><th>Net put in</th><th>Growth</th><th>Growth rate</th></tr></thead><tbody>
+    ${live.map(x=>`<tr><th scope="row">${esc(x.n)}<span class="s2">${esc(partName({t2:'margin',t3:'tfsa',ret:'ret'}[x.role]))}</span></th><td>${fmt(x.now)}</td><td class="${x.now>1&&stale(x.last)?'neg':''}">${x.last?day(x.last):'–'}</td><td>${fmt(x.put+x.added)}</td><td class="${x.growth<-0.5?'neg':''}">${x.from?sgn(x.growth):'–'}${x.part?`<span class="s2">${x.from?`${day(x.from)} to ${day(x.to)}`:'Not enough updates'}</span>`:''}</td><td>${x.base>1?pct1(x.growth/x.base):'–'}</td></tr>`).join('')}
     ${shutRow(rows.filter(x=>x.shut))}
-    <tr class="strong"><th scope="row">All</th><td>${fmt(T.close)}</td><td>${fmt(T.put+T.added)}</td><td>${sgn(T.growth)}</td><td>${T.rate===null?'–':pct1(T.rate)}</td><td></td></tr></tbody></table></div></section>`)
+    <tr class="strong"><th scope="row">All</th><td>${fmt(T.now)}</td><td></td><td>${fmt(T.put+T.added)}</td><td>${sgn(T.growth)}</td><td>${T.rate===null?'–':pct1(T.rate)}</td></tr></tbody></table></div></section>`)
   +statementSections(r.start,end)+retireSection();
 }
 
